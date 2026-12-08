@@ -4,8 +4,8 @@ A from-scratch cryptography library for the CSE242 course project. The goal is
 to implement AES-128, CBC/CTR modes, SHA-256, HMAC-SHA256 and RSA directly from
 the official standards, with no cryptographic library used inside the package.
 
-**Status:** Phase 0 — repository scaffolding, packaging, CI and the AST rule
-checker. The cryptographic modules are intentionally added in later phases.
+**Status:** Phase 1 — number theory (C1) implemented and tested. AES, modes,
+SHA-256/HMAC, RSA and the file tool are added in later phases.
 
 ## Requirements
 

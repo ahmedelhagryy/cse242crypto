@@ -51,6 +51,68 @@ part of the library API.
 The repository is MIT-licensed. This is a course project; the license is for
 packaging clarity and does not replace the course's academic-integrity rules.
 
+## P1 — Number theory (C1)
+
+### `egcd`
+
+The iterative extended Euclidean algorithm normalizes the gcd to be
+non-negative. For zero and negative inputs the Bezout coefficients are not
+unique, so tests check the defining identity ``g = a*x + b*y`` and the gcd
+value, not a particular coefficient pair (except for the fixed positive
+``egcd(240,46)`` vector).
+
+### `modinv`
+
+- ``m < 1`` raises ``ValueError``.
+- ``gcd(a, m) != 1`` raises ``ValueError``.
+- ``modinv(a, 1)`` returns 0, the only residue modulo 1.
+- The result is always reduced to ``[0, m)``; negative ``a`` is accepted.
+
+### `modexp`
+
+- ``exp < 0`` or ``mod < 1`` raises ``ValueError``.
+- ``mod == 1`` returns 0 (there is only one residue modulo 1).
+- ``exp == 0`` with ``mod > 1`` returns 1, including ``base == 0``.
+- A negative ``base`` is reduced modulo ``mod`` first.
+- The implementation is square-and-multiply; the built-in ``pow`` is never
+  called.
+
+### Miller–Rabin and `gen_prime`
+
+- ``rounds < 1`` raises ``ValueError``. This is an added validation choice;
+  the required default is 40.
+- ``n < 2``, even ``n`` and small composites are rejected before any random
+  bases are drawn. Small primes up to 1000 are handled by trial division.
+- Random bases use ``secrets.randbelow`` exactly as required; no ``random``
+  module is imported.
+- ``gen_prime(bits)`` requires ``bits >= 2``. It generates an odd candidate
+  with the top two bits set, so the result has exactly ``bits`` bits and the
+  product of two same-size generated primes has the requested RSA modulus
+  size. The candidate must pass Miller–Rabin with the default 40 rounds.
+- The test for ``gen_prime(2)`` and ``gen_prime(3)`` is deterministic because
+  the only candidates are 3 and 7 respectively.
+
+### `crt`
+
+- Empty inputs, mismatched lengths, non-positive moduli, or moduli that are not
+  pairwise coprime raise ``ValueError``.
+- Negative residues are normalized into ``[0, modulus)``.
+- A modulus of 1 is allowed; it contributes no constraint.
+- The result is the unique solution in ``[0, product(moduli))``.
+
+### Type handling
+
+All public functions reject non-integers with ``TypeError``. ``bool`` is also
+rejected even though it subclasses ``int``, to avoid silently treating
+``True`` as 1 or as a bit count.
+
+### P1 test sources
+
+The fixed number-theory cases come from AGENTS.md §5 (elementary arithmetic,
+Carmichael numbers, base-2 strong pseudoprimes, and the Mersenne primes
+``2^61-1`` and ``2^127-1``). V2 cross-checks use Python's ``pow``/``math.gcd``
+and pycryptodome's ``Crypto.Util.number.isPrime`` as references in tests only.
+
 ## Planned decisions carried from the approved plan
 
 These are recorded now so later phases do not silently re-litigate them.
