@@ -329,4 +329,66 @@ VECTORS: tuple[Vector, ...] = (
             ),
         },
     ),
+    # -- P3: modes of operation ------------------------------------------
+    Vector(
+        id="V1-CBC-SP800-38A-F2",
+        module="modes",
+        source="NIST SP 800-38A Appendix F.2.1/F.2.2 (CBC-AES128)",
+        description="four-block CBC-AES128 encrypt/decrypt vector with no padding",
+        payload={
+            "key": "2b7e151628aed2a6abf7158809cf4f3c",
+            "iv": "000102030405060708090a0b0c0d0e0f",
+            "plaintext": (
+                "6bc1bee22e409f96e93d7e117393172a"
+                "ae2d8a571e03ac9c9eb76fac45af8e51"
+                "30c81c46a35ce411e5fbc1191a0a52ef"
+                "f69f2445df4f9b17ad2b417be66c3710"
+            ),
+            "ciphertext": (
+                "7649abac8119b246cee98e9b12e9197d"
+                "5086cb9b507219ee95db113a917678b2"
+                "73bed6b8e3c1743b7116e69e22229516"
+                "3ff1caa1681fac09120eca307586e1a7"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-CTR-SP800-38A-F5",
+        module="modes",
+        source="NIST SP 800-38A Appendix F.5.1/F.5.2 (CTR-AES128)",
+        description="four-block CTR-AES128 encrypt/decrypt vector",
+        payload={
+            "key": "2b7e151628aed2a6abf7158809cf4f3c",
+            "counter_block": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+            "plaintext": (
+                "6bc1bee22e409f96e93d7e117393172a"
+                "ae2d8a571e03ac9c9eb76fac45af8e51"
+                "30c81c46a35ce411e5fbc1191a0a52ef"
+                "f69f2445df4f9b17ad2b417be66c3710"
+            ),
+            "ciphertext": (
+                "874d6191b620e3261bef6864990db6ce"
+                "9806f66b7970fdff8617187bb9fffdff"
+                "5ae4df3edbd5d35e5b4f09020db03eab"
+                "1e031dda2fbe03d1792170a0f3009cee"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-PKCS7-RFC5652",
+        module="modes",
+        source="RFC 5652 Section 6.3 (padding definition; derived examples)",
+        description="PKCS#7 block size 16: empty, 3-byte and 16-byte inputs",
+        payload={
+            "block": 16,
+            "examples": (
+                ("", "10" * 16),
+                ("616263", "616263" + "0d" * 13),
+                (
+                    "59454c4c4f57205355424d4152494e45",
+                    "59454c4c4f57205355424d4152494e45" + "10" * 16,
+                ),
+            ),
+        },
+    ),
 )
