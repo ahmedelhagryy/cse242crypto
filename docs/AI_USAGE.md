@@ -184,3 +184,55 @@ Each member must be able to explain the PKCS#7 padding formula and validation,
 the CBC chaining equations, why padding is always added, the CTR counter block
 layout (`nonce8 || counter`) and the difference between the public 64-bit
 counter and the internal full-width SP 800-38A counter.
+
+## Phase 4 — SHA-256 and HMAC-SHA256 (C4, 2026-12-08)
+
+**Phase numbering note:** C3 was implemented early and is tagged `phase-3`.
+This phase delivers the plan's P3 content (C4) and is tagged `phase-4`. The
+existing `phase-3` tag was not moved or overwritten.
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Drafting the V1–V4 SHA-256 and HMAC tests, including the FIPS 180-4 example
+  messages, the 1,000,000-byte vector and the RFC 4231 cases.
+- Adding the C4 vectors and their sources to `tests/vectors.py`.
+- Drafting the SHA-256 compression function, padding, incremental `SHA256`
+  class, RFC 2104 HMAC construction and incremental `HMAC` class.
+- Drafting the phase-reordering note and the C4 entries in
+  `docs/DECISIONS.md` and this log.
+
+**What the AI was not used for**
+
+- No official vector was invented, altered or weakened to make a test pass.
+- No reference library is imported by `cse242crypto/sha256.py` or
+  `cse242crypto/mac.py`.
+- No test was relaxed to hide a failure. The one initially passing C4 test is
+  a vector-integrity check that only inspects the RFC 4231 key lengths.
+
+**Verification performed**
+
+- Tests and stubs were written first. The first C4 run produced **120 failed**
+  tests and one passing vector-integrity check; every failure was the expected
+  `NotImplementedError` from the missing SHA-256/HMAC functions, with no
+  import, collection or fixture errors.
+- The FIPS 180-4 and RFC 4231 expected values were independently re-derived
+  with `hashlib.sha256` and `hmac` before being committed. All C4 vectors were
+  re-checked again after implementation by reconstructing the message from the
+  vector payload.
+- An additional independent fuzz run compared 200 random SHA-256 messages up
+  to 200 KB and 200 random HMAC key/message pairs up to 50 KB with the
+  reference libraries, including 63/64/65-byte keys and non-destructive
+  digest/update-after-digest behaviour.
+- After implementation, `tests/test_sha256.py` and `tests/test_hmac.py` passed
+  **121/121**, the full suite passed **456/456**, and `tests/test_rules.py`
+  passed **132/132**.
+
+**Team follow-up**
+
+Each member must be able to explain the 64-byte block and 512-bit chunking,
+the `0x80 || zeros || 64-bit length` padding, the 64-round compression
+function and word schedule, why the K/H0 constants are cited rather than
+derived, the RFC 2104 ipad/opad construction, the long-key hashing rule, and
+why `digest()` copies the state instead of consuming it.

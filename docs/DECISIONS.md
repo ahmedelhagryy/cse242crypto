@@ -4,6 +4,21 @@ This file records every place where the specification or AGENTS.md leaves a
 choice, and the interpretation used by the implementation. It is updated in the
 phase that introduces the relevant behaviour.
 
+## Phase mapping and reordering
+
+The course components are C1 (number theory), C2 (AES-128), C3 (CBC/CTR with
+PKCS#7), C4 (SHA-256 and HMAC) and C5 (RSA). The approved plan ordered C3
+before C4, but the project temporarily implemented C3 early:
+
+- `phase-1` = C1
+- `phase-2` = C2
+- `phase-3` = C3 (implemented early; the tag was not moved)
+- `phase-4` = C4 (SHA-256 and HMAC)
+
+The tag names therefore record **chronological delivery order**, not the
+plan's P3/P4 numbering. In particular, `phase-3` means "CBC, CTR and PKCS#7",
+not "SHA-256 and HMAC". The existing `phase-3` tag is preserved unchanged.
+
 ## P0 — Repository and tooling
 
 ### Scope of P0
@@ -344,6 +359,100 @@ The SP 800-38A CBC/CTR values were independently checked with pycryptodome and
 with a separate ECB-based CBC chain before being committed. V2 cross-checks use
 pycryptodome (CBC + padding) and `cryptography` (CTR) in tests only; the
 reference libraries never appear in the package.
+
+## P3 (plan) / Phase 4 — SHA-256 and HMAC-SHA256 (C4)
+
+### Scope and API
+
+This phase implements exactly:
+
+- `sha256(data) -> bytes` (32 bytes)
+- `hmac_sha256(key, message) -> bytes` (32 bytes)
+- the incremental `SHA256` class with `update(data)` and `digest()`
+- the incremental `HMAC` class with `update(message)` and `digest()`
+
+No RSA or file-tool behaviour is added in this phase.
+
+### SHA-256 constants
+
+The 64 round constants `K` and the eight initial hash words `H(0)` are the
+standard constants published in FIPS 180-4 Sections 4.2.2 and 5.3.3. They are
+hard-coded as a 64-entry tuple and an 8-entry tuple and cited in the module
+docstring. This is the option AGENTS.md explicitly allows ("else hard-code from
+FIPS 180-4 and cite it"). They are not forbidden 256-entry tables, and they are
+not answers to test cases.
+
+### SHA-256 word order and padding
+
+All words are 32 bits and all byte-to-word conversions are big-endian, as
+specified by FIPS 180-4 Section 3.1. Padding follows Section 5.1.1: append
+`0x80`, then zero bytes until the length is 56 modulo 64, then the message bit
+length as a 64-bit big-endian integer. The bit length is reduced modulo `2**64`
+because the standard defines a 64-bit length field. Inputs whose length is
+already a multiple of 64 therefore receive a full extra padding block.
+
+### Incremental `SHA256` semantics
+
+- The object stores an eight-word state, an unprocessed `bytearray` buffer and
+  the total message length.
+- `update` processes complete 64-byte blocks immediately and keeps the tail.
+- `digest` copies the state and the buffered tail, applies padding to the copy,
+  and returns 32 bytes. It does **not** consume or mutate the object, so
+  repeated `digest()` calls agree and `update()` may continue afterwards.
+- `sha256(data)` is a thin wrapper around `SHA256()`.
+
+This matches the usual behaviour of incremental hash objects and is what the
+file tool needs in order to hash a file in chunks.
+
+### HMAC construction
+
+`HMAC` follows RFC 2104 Section 2:
+
+- a key longer than the 64-byte block size is replaced by `sha256(key)`;
+- the key is zero-padded to 64 bytes;
+- `ipad = 0x36` and `opad = 0x5c`;
+- the tag is `H((K' xor opad) || H((K' xor ipad) || message))`.
+
+The inner hasher is incremental. `digest()` recomputes the outer hash from the
+stored opad key and the inner digest, so it is non-destructive and `update()`
+may continue after a digest. Empty keys, empty messages and keys of exactly
+64 or 65 bytes are covered by tests.
+
+### Input types and errors
+
+Both modules accept `bytes`, `bytearray` and `memoryview`, convert to `bytes`,
+and never mutate the input. Other values raise `TypeError` with a clear
+message. There is no length restriction on messages or HMAC keys.
+
+### Constant-time comparison
+
+A constant-time tag comparison helper is **not** added to `mac.py` in this
+phase because there is no public verification function in the C4 API. The file
+tool phase will add and use it before decrypting an encrypt-then-MAC
+container, as required by AGENTS.md. It must not be replaced by `==` on secret
+tags.
+
+### V3 interpretation for a hash
+
+A hash has no inverse, so the V3 "round trip" requirement cannot mean
+`decrypt(encrypt(x)) == x`. For C4, V3 instead verifies that:
+
+- incrementally updated hashers and MACs agree with the one-shot functions;
+- `digest()` is idempotent and does not consume state;
+- `update()` after `digest()` continues from the same state.
+
+### P3/C4 test sources
+
+- FIPS 180-4 Appendix B, Example 1: SHA-256 of `"abc"`.
+- FIPS 180-4 Appendix B, Example 2: SHA-256 of the 112-byte two-block message.
+- The FIPS/NIST SHA-256 example set: empty message, the 56-byte message and
+  1,000,000 repetitions of `a`.
+- RFC 4231 Section 4, test cases 1, 2, 3, 4, 6 and 7 (SHA-256 column), which
+  include keys longer than the 64-byte block size.
+
+Every expected value was re-derived with `hashlib.sha256` and `hmac` before the
+vectors were committed. V2 cross-checks 1000 random SHA-256 messages and 1000
+random HMAC key/message pairs against those libraries in tests only.
 
 ## Planned decisions carried from the approved plan
 
