@@ -1,0 +1,39 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Packaging and build output
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Local secrets and generated cryptographic material
+.env
+keys/
+*.key
+*.pem
+*.sig
+*.enc
+
+# Generated demo output
+out/
+demo_out/
+tmp/
+
+# OS/editor noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
