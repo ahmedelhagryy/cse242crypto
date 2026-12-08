@@ -246,4 +246,87 @@ VECTORS: tuple[Vector, ...] = (
             )
         },
     ),
+    # -- P2: GF(2^8) and AES-128 ----------------------------------------
+    Vector(
+        id="V1-GF-MUL-57-83",
+        module="gf256",
+        source="FIPS 197 Section 4.2.1, example {57}*{83}={c1}",
+        description="gf_mul(0x57, 0x83) = 0xc1",
+        payload={"a": 0x57, "b": 0x83, "expected": 0xC1},
+    ),
+    Vector(
+        id="V1-GF-MUL-57-13",
+        module="gf256",
+        source="FIPS 197 Section 4.2.1, example {57}*{13}={fe}",
+        description="gf_mul(0x57, 0x13) = 0xfe",
+        payload={"a": 0x57, "b": 0x13, "expected": 0xFE},
+    ),
+    Vector(
+        id="V1-GF-INV",
+        module="gf256",
+        source="FIPS 197 Section 4.2 and Figure 7 (inverse used by the S-box)",
+        description="gf_inv(0)=0, gf_inv(1)=1, gf_inv(2)=0x8d, gf_inv(0x53)=0xca",
+        payload={
+            "values": (
+                (0x00, 0x00),
+                (0x01, 0x01),
+                (0x02, 0x8D),
+                (0x53, 0xCA),
+            )
+        },
+    ),
+    Vector(
+        id="V1-AES-SBOX",
+        module="aes",
+        source="FIPS 197 Figure 7 (S-box)",
+        description="S-box sanity anchors S[00]=63, S[01]=7c, S[53]=ed, S[ff]=16",
+        payload={"values": {0x00: 0x63, 0x01: 0x7C, 0x53: 0xED, 0xFF: 0x16}},
+    ),
+    Vector(
+        id="V1-AES-APP-B",
+        module="aes",
+        source="FIPS 197 Appendix B (AES-128 cipher example)",
+        description="encrypt 3243f6a8...0734 under 2b7e1516...4f3c",
+        payload={
+            "key": "2b7e151628aed2a6abf7158809cf4f3c",
+            "plaintext": "3243f6a8885a308d313198a2e0370734",
+            "ciphertext": "3925841d02dc09fbdc118597196a0b32",
+        },
+    ),
+    Vector(
+        id="V1-AES-APP-C1",
+        module="aes",
+        source="FIPS 197 Appendix C.1 (AES-128 cipher example)",
+        description="encrypt 00112233...eeff under 00010203...0e0f",
+        payload={
+            "key": "000102030405060708090a0b0c0d0e0f",
+            "plaintext": "00112233445566778899aabbccddeeff",
+            "ciphertext": "69c4e0d86a7b0430d8cdb78070b4c55a",
+        },
+    ),
+    Vector(
+        id="V1-AES-EXPAND-A1",
+        module="aes",
+        source="FIPS 197 Appendix A.1 (AES-128 key expansion)",
+        description=(
+            "11 round keys; words 40..43 are "
+            "d014f9a8 c9ee2589 e13f0cc8 b6630ca6"
+        ),
+        payload={
+            "key": "2b7e151628aed2a6abf7158809cf4f3c",
+            "round_keys": (
+                "2b7e151628aed2a6abf7158809cf4f3c",
+                "a0fafe1788542cb123a339392a6c7605",
+                "f2c295f27a96b9435935807a7359f67f",
+                "3d80477d4716fe3e1e237e446d7a883b",
+                "ef44a541a8525b7fb671253bdb0bad00",
+                "d4d1c6f87c839d87caf2b8bc11f915bc",
+                "6d88a37a110b3efddbf98641ca0093fd",
+                "4e54f70e5f5fc9f384a64fb24ea6dc4f",
+                "ead27321b58dbad2312bf5607f8d292f",
+                "ac7766f319fadc2128d12941575c006e",
+                "d014f9a8c9ee2589e13f0cc8b6630ca6",
+            ),
+        },
+    ),
 )
