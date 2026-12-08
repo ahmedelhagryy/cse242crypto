@@ -71,3 +71,39 @@ a draft, not as an authoritative source.
 Each member must be able to derive the extended-Euclid identity, explain the
 Miller–Rabin witness loop and the CRT formula, and justify the edge-case
 decisions during the oral demo.
+
+## P1 hardening — AST rule checker (2026-12-08)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Drafting the hardening meta-tests for nested tables, concatenations, dict
+  values, `bytes.fromhex`, `bytes(comprehension)`, `__pow__`, additional
+  forbidden module roots, `eval`/`exec`/`compile`, non-constant dynamic
+  imports and builtins lookups.
+- Extending `tests/rules_checker.py` to flatten nested tables, count leaves,
+  scan every package module, resolve builtins aliases and detect the new
+  forbidden constructs.
+- Recording the checker interpretation in `docs/DECISIONS.md`.
+
+**What the AI was not used for**
+
+- No cryptographic algorithm or official test vector was added or changed in
+  this hardening step.
+- No test was weakened; the existing false-positive tests stayed green.
+
+**Verification performed**
+
+- The new tests were written first: they failed against the old checker
+  (64 failures) for the expected detection gaps.
+- After hardening, `tests/test_rules.py` passed 132/132 and the full suite
+  passed 166/166.
+- `scan_package(cse242crypto)` returned no violations.
+- Manual probes confirmed both hostile and benign forms behave as intended.
+
+**Team follow-up**
+
+Each member must be able to explain how the leaf counter handles nested
+lists/tuples, why computed tables are allowed, and why the checker is a guard
+rather than a security boundary.

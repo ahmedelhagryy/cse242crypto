@@ -25,18 +25,14 @@ cryptographic algorithm is implemented in P0.
 ### Rule-checker interpretation
 
 `tests/test_rules.py` parses every `*.py` file below `cse242crypto/` with
-`ast` and reports:
+`ast` and reports the rules recorded in the P1 hardening section below. P0
+enforced the original core rules (forbidden reference imports, `pow`,
+`math.gcd`, and flat 256-entry tables in `aes.py`/`gf256.py`); those rules were
+extended, not relaxed, before P2.
 
-- any import whose top-level module is `hashlib`, `hmac`, `cryptography`,
-  `Crypto`, `random`, `math`, `sympy` or `gmpy2`;
-- any reference to `pow` (direct call, value, alias, `builtins.pow`, or a
-  dynamic `__import__`/`importlib.import_module` of a forbidden module);
-- any reference to `math.gcd`;
-- a literal 256-entry list, tuple or bytes object in `aes.py` or `gf256.py`.
-
-Computed 256-entry tables (for example a list comprehension) are allowed: the
-S-box must be computed from the GF(2^8) inverse and affine map, not copied.
-The checker enforces the explicit forbidden list above, not an exhaustive
+Computed tables (for example a list comprehension, or `bytes(range(256))`) are
+allowed: the S-box must be computed from the GF(2^8) inverse and affine map,
+not copied. The checker enforces the explicit forbidden list, not an exhaustive
 allowlist of every standard-library module; additional imports are reviewed
 manually.
 
@@ -112,6 +108,67 @@ The fixed number-theory cases come from AGENTS.md §5 (elementary arithmetic,
 Carmichael numbers, base-2 strong pseudoprimes, and the Mersenne primes
 ``2^61-1`` and ``2^127-1``). V2 cross-checks use Python's ``pow``/``math.gcd``
 and pycryptodome's ``Crypto.Util.number.isPrime`` as references in tests only.
+
+## P1 hardening — AST rule checker
+
+The checker was extended before P2 so that the table rule and the "no reference
+implementation" rule cannot be bypassed by simple disguises.
+
+### Forbidden module roots
+
+In addition to the original reference modules, the roots `Cryptodome`,
+`_hashlib`, `_sha256`, `_md5`, `_blake2`, `_random`, `ssl`, `nacl`, `rsa`,
+`ecdsa`, `pyaes`, `passlib`, `ctypes`, `subprocess`, `decimal`, `numpy`,
+`cmath`, `fractions` and `operator` are forbidden. `operator` matters because
+`operator.pow` would otherwise provide modular exponentiation; `ctypes` and
+`subprocess` are reflection/process escape hatches.
+
+### Exponentiation and code execution
+
+- Any attribute named `__pow__` is reported, because `int.__pow__(a, e, m)` is
+  the forbidden modular exponentiation even without the name `pow`.
+- `eval`, `exec`, `compile`, their `builtins.*` forms, aliases and values are
+  reported.
+- A call to `__import__`, `builtins.__import__`, `importlib.__import__` or
+  `importlib.import_module` is reported when its module argument is not a plain
+  string constant. A constant forbidden module name is reported as before; a
+  constant allowed name (for example `importlib.import_module("os")`) is
+  allowed.
+
+### Builtins lookups
+
+Lookups of the forbidden builtins `pow`, `eval`, `exec`, `compile` and
+`__import__` are reported through all of these forms:
+
+- `getattr(builtins, "..." )` (including aliases and `__builtins__`);
+- `__builtins__["..."]`;
+- `vars(builtins)["..."]`;
+- `builtins.__dict__["..."]`.
+
+The same patterns applied to an ordinary object (for example
+`getattr(obj, "pow")`) are not reported, because they do not reach the builtins
+namespace.
+
+### 256-entry table detection
+
+The table rule now applies to **every module** in the package, not only
+`aes.py`/`gf256.py`, so moving a table to `sbox.py` or `tables.py` does not
+evade it. The checker counts the **leaf elements** of:
+
+- flat and nested lists/tuples (for example 16×16 and 4×64);
+- `+` concatenations of literal lists/tuples;
+- dict values (including a dict value that is itself a 256-leaf list);
+- 256-byte literals;
+- `bytes.fromhex("...")` / `bytearray.fromhex("...")`, including hex strings
+  built with `+` and `*`;
+- `bytes(...)` / `bytearray(...)` around a comprehension over a literal
+  `range(256)`, including `bytes([f(i) for i in range(256)])`.
+
+A comprehension assigned directly (for example
+`TABLE = [f(i) for i in range(256)]`) and `bytes(range(256))` are **allowed**
+as computed tables. Only a statically countable table of exactly 256 leaves is
+reported; 255 leaves is allowed. The checker is still a guard, not a sandbox:
+exotic reflection beyond the listed patterns is not covered.
 
 ## Planned decisions carried from the approved plan
 
