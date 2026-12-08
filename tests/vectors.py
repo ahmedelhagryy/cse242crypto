@@ -391,4 +391,190 @@ VECTORS: tuple[Vector, ...] = (
             ),
         },
     ),
+    # -- P3 (plan numbering) / C4: SHA-256 and HMAC ----------------------
+    Vector(
+        id="V1-SHA256-EMPTY",
+        module="sha256",
+        source="FIPS 180-4 / NIST SHA-256 example set (empty message)",
+        description="SHA-256 of the empty message",
+        payload={
+            "message": "",
+            "digest": (
+                "e3b0c44298fc1c149afbf4c8996fb924"
+                "27ae41e4649b934ca495991b7852b855"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-SHA256-ABC",
+        module="sha256",
+        source="FIPS 180-4 Appendix B, Example 1 (one-block message 'abc')",
+        description="SHA-256 of the ASCII string 'abc'",
+        payload={
+            "message": "616263",
+            "digest": (
+                "ba7816bf8f01cfea414140de5dae2223"
+                "b00361a396177a9cb410ff61f20015ad"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-SHA256-56BYTE",
+        module="sha256",
+        source="FIPS 180-4 / NIST SHA-256 two-block example message",
+        description=(
+            "SHA-256 of the 56-byte message "
+            "'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'"
+        ),
+        payload={
+            "message": (
+                "6162636462636465636465666465666765666768666768696768696a"
+                "68696a6b696a6b6c6a6b6c6d6b6c6d6e6c6d6e6f6d6e6f706e6f7071"
+            ),
+            "digest": (
+                "248d6a61d20638b8e5c026930c3e6039"
+                "a33ce45964ff2167f6ecedd419db06c1"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-SHA256-112BYTE",
+        module="sha256",
+        source="FIPS 180-4 Appendix B, Example 2 (two-block message)",
+        description=(
+            "SHA-256 of the 112-byte message beginning 'abcdefghbcdefghi' "
+            "and ending 'mnopqrstnopqrstu'"
+        ),
+        payload={
+            "message": (
+                "61626364656667686263646566676869636465666768696a6465666768"
+                "696a6b65666768696a6b6c666768696a6b6c6d6768696a6b6c6d6e68"
+                "696a6b6c6d6e6f696a6b6c6d6e6f706a6b6c6d6e6f70716b6c6d6e6f"
+                "7071726c6d6e6f707172736d6e6f70717273746e6f707172737475"
+            ),
+            "digest": (
+                "cf5b16a778af8380036ce59e7b049237"
+                "0b249b11e8f07a51afac45037afee9d1"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-SHA256-MILLION-A",
+        module="sha256",
+        source="FIPS 180-4 / NIST SHA-256 example (1,000,000 repetitions of 'a')",
+        description="SHA-256 of one million ASCII 'a' bytes",
+        payload={
+            "message_byte": "61",
+            "message_repeat": 1_000_000,
+            "digest": (
+                "cdc76e5c9914fb9281a1c7e284d73e67"
+                "f1809a48a497200e046d39ccc7112cd0"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-HMAC-RFC4231-1",
+        module="mac",
+        source="RFC 4231 Section 4.2, test case 1",
+        description="HMAC-SHA-256, 20-byte 0x0b key, 'Hi There'",
+        payload={
+            "key": "0b" * 20,
+            "message": "4869205468657265",
+            "digest": (
+                "b0344c61d8db38535ca8afceaf0bf12b"
+                "881dc200c9833da726e9376c2e32cff7"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-HMAC-RFC4231-2",
+        module="mac",
+        source="RFC 4231 Section 4.3, test case 2",
+        description="HMAC-SHA-256, key 'Jefe', 'what do ya want for nothing?'",
+        payload={
+            "key": "4a656665",
+            "message": (
+                "7768617420646f2079612077616e742066"
+                "6f72206e6f7468696e673f"
+            ),
+            "digest": (
+                "5bdcc146bf60754e6a042426089575c75"
+                "a003f089d2739839dec58b964ec3843"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-HMAC-RFC4231-3",
+        module="mac",
+        source="RFC 4231 Section 4.4, test case 3",
+        description="HMAC-SHA-256, 20-byte 0xaa key, 50-byte 0xdd message",
+        payload={
+            "key": "aa" * 20,
+            "message": "dd" * 50,
+            "digest": (
+                "773ea91e36800e46854db8ebd09181a7"
+                "2959098b3ef8c122d9635514ced565fe"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-HMAC-RFC4231-4",
+        module="mac",
+        source="RFC 4231 Section 4.5, test case 4",
+        description=(
+            "HMAC-SHA-256, 25-byte sequential key, 50-byte 0xcd message"
+        ),
+        payload={
+            "key": "0102030405060708090a0b0c0d0e0f10111213141516171819",
+            "message": "cd" * 50,
+            "digest": (
+                "82558a389a443c0ea4cc819899f2083a"
+                "85f0faa3e578f8077a2e3ff46729665b"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-HMAC-RFC4231-6",
+        module="mac",
+        source="RFC 4231 Section 4.7, test case 6",
+        description=(
+            "HMAC-SHA-256, 131-byte 0xaa key (larger than block size), "
+            "'Test Using Larger Than Block-Size Key - Hash Key First'"
+        ),
+        payload={
+            "key": "aa" * 131,
+            "message": (
+                "54657374205573696e67204c6172676572205468616e20426c6f636b"
+                "2d53697a65204b6579202d2048617368204b6579204669727374"
+            ),
+            "digest": (
+                "60e431591ee0b67f0d8a26aacbf5b77f"
+                "8e0bc6213728c5140546040f0ee37f54"
+            ),
+        },
+    ),
+    Vector(
+        id="V1-HMAC-RFC4231-7",
+        module="mac",
+        source="RFC 4231 Section 4.8, test case 7",
+        description=(
+            "HMAC-SHA-256, 131-byte 0xaa key and a 152-byte message, both "
+            "larger than the 64-byte block size"
+        ),
+        payload={
+            "key": "aa" * 131,
+            "message": (
+                "5468697320697320612074657374207573696e672061206c61726765"
+                "72207468616e20626c6f636b2d73697a65206b657920616e64206120"
+                "6c6172676572207468616e20626c6f636b2d73697a6520646174612e"
+                "20546865206b6579206e6565647320746f2062652068617368656420"
+                "6265666f7265206265696e6720757365642062792074686520484d41"
+                "4320616c676f726974686d2e"
+            ),
+            "digest": (
+                "9b09ffa71b942fcb27635fbcd5b0e944"
+                "bfdc63644f0713938a7f51535c3a35e2"
+            ),
+        },
+    ),
 )
