@@ -4,8 +4,9 @@ A from-scratch cryptography library for the CSE242 course project. The goal is
 to implement AES-128, CBC/CTR modes, SHA-256, HMAC-SHA256 and RSA directly from
 the official standards, with no cryptographic library used inside the package.
 
-**Status:** Phase 1 — number theory (C1) implemented and tested. AES, modes,
-SHA-256/HMAC, RSA and the file tool are added in later phases.
+**Status:** Phase 2 — number theory (C1) and AES-128 with GF(2^8) (C2)
+implemented and tested. Modes, SHA-256/HMAC, RSA and the file tool are added in
+later phases.
 
 ## Requirements
 
@@ -29,8 +30,10 @@ python -m pytest -q tests/test_rules.py
 ```
 
 `tests/test_rules.py` parses every file under `cse242crypto/` with `ast` and
-fails on forbidden imports, the built-in `pow`, `math.gcd`, `random` usage, or a
-literal 256-entry S-box-sized table in `aes.py`/`gf256.py`.
+fails on forbidden imports, the built-in `pow`/`__pow__`, `math.gcd`,
+`eval`/`exec`/`compile`, unsafe dynamic imports, forbidden builtins lookups, or
+a literal 256-entry table (flat, nested, concatenated or otherwise disguised)
+in any module.
 
 ## Repository layout
 

@@ -107,3 +107,41 @@ decisions during the oral demo.
 Each member must be able to explain how the leaf counter handles nested
 lists/tuples, why computed tables are allowed, and why the checker is a guard
 rather than a security boundary.
+
+## Phase 2 — GF(2^8) and AES-128 (2026-12-08)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Drafting the V1–V4 GF(2^8) and AES-128 tests.
+- Adding the FIPS 197 vectors (Appendices B, C.1, A.1, §4.2.1 and Figure 7)
+  to `tests/vectors.py`.
+- Drafting the shift-and-add field arithmetic, `a^254` inversion, computed
+  S-box/inverse S-box, key expansion, encryption and decryption.
+- Drafting the P2 entries in `docs/DECISIONS.md` and this log.
+
+**What the AI was not used for**
+
+- No S-box table was copied into `cse242crypto/`; the library computes it.
+- No official vector was invented or altered to make a test pass.
+- No test was weakened. The FIPS 197 S-box is embedded only in the test file.
+- No reference-library code was copied into the package.
+
+**Verification performed**
+
+- Tests were written first against stubs; the first P2 run failed with
+  `NotImplementedError` (and the empty-S-box assertion), as expected.
+- The GF examples, all 256 S-box entries, the full key schedule and both FIPS
+  ciphertexts were independently re-derived and cross-checked with pycryptodome
+  before being used.
+- After implementation, `tests/test_gf256.py` and `tests/test_aes.py` passed
+  65/65, the full suite passed 231/231, and `tests/test_rules.py` passed
+  132/132.
+- 1000 random AES blocks were compared with pycryptodome in both directions.
+
+**Team follow-up**
+
+Each member must be able to explain the xtime reduction, the `a^254` inverse,
+the affine S-box construction, the column-major state, the key schedule and the
+inverse-cipher ordering.
