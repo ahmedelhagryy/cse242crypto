@@ -145,3 +145,42 @@ rather than a security boundary.
 Each member must be able to explain the xtime reduction, the `a^254` inverse,
 the affine S-box construction, the column-major state, the key schedule and the
 inverse-cipher ordering.
+
+## Phase 3 — CBC, CTR and PKCS#7 (2026-12-08)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Drafting the V1–V4 mode tests, including the SP 800-38A CBC/CTR vectors and
+  the PKCS#7 edge cases.
+- Adding the P3 vectors and their sources to `tests/vectors.py`.
+- Drafting PKCS#7 padding/unpadding, raw CBC chaining, the padded CBC API and
+  CTR with the 64-bit public / 128-bit internal counter design.
+- Drafting the P3 entries in `docs/DECISIONS.md` and this log.
+
+**What the AI was not used for**
+
+- No official vector was invented, altered or weakened to make a test pass.
+- No reference library is imported by `cse242crypto/modes.py`.
+- No padding-oracle mitigation or constant-time padding check was invented for
+  the standalone CBC API; this limitation is documented instead.
+
+**Verification performed**
+
+- Tests were written first against stubs; the first P3 run produced 83 failed
+  tests, all with the expected `NotImplementedError` from the missing mode
+  functions.
+- The SP 800-38A CBC/CTR values were independently checked with pycryptodome
+  and with a separate ECB-based CBC chain before use.
+- After implementation, `tests/test_modes.py` passed 90/90, the full suite
+  passed 321/321, and `tests/test_rules.py` passed 132/132.
+- V2 compares 1000 random CBC inputs with pycryptodome and 1000 random CTR
+  inputs with `cryptography`; V3 covers random lengths 0..1000.
+
+**Team follow-up**
+
+Each member must be able to explain the PKCS#7 padding formula and validation,
+the CBC chaining equations, why padding is always added, the CTR counter block
+layout (`nonce8 || counter`) and the difference between the public 64-bit
+counter and the internal full-width SP 800-38A counter.

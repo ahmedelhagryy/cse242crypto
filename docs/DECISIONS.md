@@ -243,20 +243,123 @@ vectors already exercise the intermediate SubBytes, ShiftRows, MixColumns and
 AddRoundKey steps end-to-end, so no separately transcribed intermediate-round
 values are needed.
 
+## P3 — CBC, CTR and PKCS#7 (C3)
+
+### Scope and API
+
+P3 implements exactly the C3 API from AGENTS.md:
+
+- `pkcs7_pad(data, block=16) -> bytes`
+- `pkcs7_unpad(data, block=16) -> bytes`
+- `cbc_encrypt(key, iv, plaintext) -> bytes`
+- `cbc_decrypt(key, iv, ciphertext) -> bytes`
+- `ctr_crypt(key, nonce8, data) -> bytes`
+
+Two internal helpers exist only to test the official no-padding vectors and the
+full-width CTR counter: `_cbc_raw_encrypt`, `_cbc_raw_decrypt` and
+`_ctr_xcrypt`. They are not part of the public API.
+
+### PKCS#7 block size
+
+`block` must be an `int` in `[1, 255]`. The upper bound is 255 because RFC 5652
+padding uses a single padding byte, so a block size of 256 cannot be encoded.
+`bool` is rejected even though it subclasses `int`. Non-integers raise
+`TypeError`; out-of-range values raise `ValueError`.
+
+### Padding always adds at least one byte
+
+`pkcs7_pad` computes
+`padding_length = block - (len(data) % block)` and appends that many copies of
+the value. This means a 16-byte input with the default block size becomes 32
+bytes, and an empty input becomes one full block of `0x10`. Always padding is
+what makes `pkcs7_unpad` unambiguous for block-aligned inputs.
+
+### Padding validation
+
+`pkcs7_unpad` raises `ValueError` unless all of the following hold:
+
+- the input is non-empty;
+- the input length is a multiple of `block`;
+- the final byte is in `1..block`;
+- every one of the final `padding_length` bytes equals `padding_length`.
+
+The validation is not constant-time. The course-level CBC API does not attempt
+to hide padding validity, so it must not be exposed as a network padding
+oracle. The final file tool is encrypt-then-MAC and verifies the tag before
+calling CBC decryption, which shields this API in that context.
+
+### CBC construction
+
+`cbc_encrypt` always applies PKCS#7 padding, then runs the raw chain
+`C_i = E(P_i xor C_{i-1})` with `C_0 = IV`. `cbc_decrypt` requires a non-empty
+ciphertext whose length is a multiple of 16, decrypts the raw chain, and then
+validates the padding. The public functions validate that the key and IV are
+exactly 16 bytes.
+
+A wrong key or a tampered ciphertext usually causes `pkcs7_unpad` to raise
+`ValueError`; with probability roughly `1/256` the padding is accidentally
+valid and garbage plaintext is returned. This is inherent to unauthenticated
+CBC and is recorded here rather than hidden. The V4 test accepts either
+outcome but requires that the original plaintext is never returned.
+
+The internal `_cbc_raw_*` helpers accept empty input (`b""`) but otherwise
+require a multiple of 16 bytes, so the SP 800-38A F.2 vectors can be checked
+without padding.
+
+### CTR construction and counter overflow
+
+`ctr_crypt` builds the initial counter block as `nonce8 || 0^8` and increments
+the low 64 bits big-endian for each keystream block. Encryption and decryption
+are the same XOR operation, and the final partial block is handled by XORing
+only the required keystream prefix. Empty input returns `b""`.
+
+The internal `_ctr_xcrypt(key, counter_block16, data)` increments a full 128-bit
+big-endian counter and is the helper used for the SP 800-38A F.5 vector, whose
+initial counter block is 16 bytes. It raises `ValueError` if another block
+would require a counter value beyond `2**128 - 1`.
+
+`ctr_crypt` also contains a defensive guard rejecting more than `2**64`
+blocks. That condition is unreachable with a real in-memory `bytes` object, but
+it documents the 64-bit counter limit. The internal helper supplies a testable
+128-bit overflow path.
+
+### Accepted input types
+
+All public functions accept `bytes`, `bytearray` and `memoryview`, convert to
+`bytes`, and return `bytes`. The input object is never mutated. Non bytes-like
+values raise `TypeError`; wrong key/IV/nonce lengths and invalid ciphertext
+lengths raise `ValueError`.
+
+### P3 test sources
+
+- NIST SP 800-38A Appendix F.2.1/F.2.2: CBC-AES128 encrypt/decrypt, four
+  blocks, no padding.
+- NIST SP 800-38A Appendix F.5.1/F.5.2: CTR-AES128 encrypt/decrypt, four
+  blocks, 16-byte initial counter block.
+- RFC 5652 Section 6.3: PKCS#7 padding definition. The empty, 3-byte and
+  16-byte examples in `tests/vectors.py` are derived directly from that
+  definition, not presented as published NIST vectors.
+
+The SP 800-38A CBC/CTR values were independently checked with pycryptodome and
+with a separate ECB-based CBC chain before being committed. V2 cross-checks use
+pycryptodome (CBC + padding) and `cryptography` (CTR) in tests only; the
+reference libraries never appear in the package.
+
 ## Planned decisions carried from the approved plan
 
 These are recorded now so later phases do not silently re-litigate them.
 
 ### Modes API vs. official vectors
 
+Implemented in P3, as recorded in the P3 section above.
+
 - The public `ctr_crypt(key, nonce8, data)` API uses an 8-byte nonce followed by
   a 64-bit big-endian counter starting at zero.
-- SP 800-38A's CTR examples use a full 16-byte initial counter block. An
+- SP 800-38A's CTR examples use a full 16-byte initial counter block. The
   internal `_ctr_xcrypt(key, counter_block16, data)` helper with a full 128-bit
-  big-endian increment will be used by `ctr_crypt` and by the official-vector
-  test.
-- SP 800-38A's CBC examples have no padding. An internal `_cbc_raw` helper will
-  be used for those vectors; the public CBC API always applies PKCS#7 padding.
+  big-endian increment is used by `ctr_crypt` and by the official-vector test.
+- SP 800-38A's CBC examples have no padding. The internal `_cbc_raw_*` helpers
+  are used for those vectors; the public CBC API always applies PKCS#7 padding.
 
 ### RSA key representation
 
