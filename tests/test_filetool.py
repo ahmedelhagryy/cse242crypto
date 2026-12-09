@@ -37,7 +37,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Deterministic keys for the wrong-key container test: the outcome must not
 # depend on the random session keys, or the test could flake on padding.
 FIXED_AES = bytes(range(16))
-FIXED_MAC = bytes(range(32))
+FIXED_MAC = bytes(range(16, 48))
 
 
 # ---------------------------------------------------------------------------
@@ -379,6 +379,38 @@ def test_v4_empty_short_and_wrong_magic_rejected(
         with pytest.raises(filetool.FileToolError):
             filetool.decrypt_file(path, output, aes_key, mac_key)
         assert not output.exists()
+
+
+def test_v4_tag_is_verified_before_decryption(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bad tag must be rejected without ever calling CBC decryption."""
+
+    aes_key, mac_key, _, _ = session_keys
+    source = tmp_path / "plain.bin"
+    container = tmp_path / "plain.enc"
+    source.write_bytes(b"order matters")
+    filetool.encrypt_file(source, container, aes_key, mac_key)
+
+    blob = bytearray(container.read_bytes())
+    blob[-1] ^= 0x01
+    corrupted = tmp_path / "corrupted.enc"
+    corrupted.write_bytes(bytes(blob))
+
+    calls: list[int] = []
+    real_decrypt = filetool.modes.cbc_decrypt
+
+    def spy(*args: object, **kwargs: object) -> bytes:
+        calls.append(1)
+        return real_decrypt(*args, **kwargs)
+
+    monkeypatch.setattr(filetool.modes, "cbc_decrypt", spy)
+
+    with pytest.raises(filetool.FileToolError):
+        filetool.decrypt_file(corrupted, tmp_path / "out.bin", aes_key, mac_key)
+    assert calls == []
 
 
 def test_v4_wrong_aes_key_rejected(tmp_path: Path) -> None:
