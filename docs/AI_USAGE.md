@@ -236,3 +236,64 @@ the `0x80 || zeros || 64-bit length` padding, the 64-round compression
 function and word schedule, why the K/H0 constants are cited rather than
 derived, the RFC 2104 ipad/opad construction, the long-key hashing rule, and
 why `digest()` copies the state instead of consuming it.
+
+## Phase 5 — RSA (C5, 2026-12-09)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Drafting the P5 test vectors, the V1–V4 RSA tests, and the `rsa.py` API
+  stub.
+- Implementing key generation, CRT decryption/signing, EMSA-PKCS1-v1_5 and
+  the verification path.
+- Running the TDD, cross-check, mutation and boundary checks listed below.
+- Drafting the P5 entries in `docs/DECISIONS.md`, this log, and
+  `docs/EXPLAIN_rsa.md`.
+
+**What the AI was not used for**
+
+- No reference library is imported inside `cse242crypto/`; pycryptodome is
+  used only in tests.
+- No test vector was changed or invented to make a test pass. The textbook
+  example is a given input, and the RFC 8017 DigestInfo prefix was rebuilt
+  from DER pieces in the test.
+- No test was relaxed to hide a failure. The stub run failed for the expected
+  reason (`NotImplementedError`), not because of import or collection errors.
+
+**Verification performed**
+
+- Test-first run: **51 failed, 30 errors, 0 passed**; every failure came from
+  the `NotImplementedError` stub. No test passed before the implementation.
+- After implementation: `tests/test_rsa.py` **81/81** passed; full suite
+  **537/537** passed; `tests/test_rules.py` **132/132** passed.
+- Cross-checks: 1000 random messages matched pycryptodome's PKCS#1 v1.5
+  signature, both verification directions passed, and a slow 2048-bit key was
+  cross-checked. The reference key was built from our `n, e, d, p, q` and its
+  `dp`, `dq`, `invq` were asserted equal to ours.
+- Boundary checks: a 496-bit key (k=62) signs and verifies; a 488-bit key
+  (k=61) raises on signing and returns `False` on verification. The tests
+  assert the exact modulus bit lengths before use.
+- Mutation checks, each run after deleting `__pycache__` and each restored
+  with a clean `git diff`/`git status`:
+  1. swapped `m1`/`m2` in Garner: **12 tests failed**;
+  2. padding length `k-tLen-3` -> `k-tLen-2`: **8 tests failed**;
+  3. corrupted DigestInfo OID byte: **4 tests failed**;
+  4. `dp = d % p`: **20 tests failed** (structural validation plus signature
+     checks);
+  5. removed the `p == q` rejection: the new 100-attempt keygen test failed
+     (the fake prime then makes `modinv(q, p)` raise instead of the expected
+     `RuntimeError`).
+- Final clean gate: after the last restore, `tests/test_rsa.py` 81/81, the
+  full suite 537/537 and `tests/test_rules.py` 132/132 passed, with
+  `git status --porcelain` empty.
+
+**Team follow-up**
+
+Each member must be able to explain: why `d` is computed modulo
+`lcm(p-1, q-1)` rather than `phi(n)`, the exact CRT/Garner formula, why
+signing also uses CRT, the DER DigestInfo prefix and the `k >= tLen + 11`
+boundary, why signatures are exactly `k` bytes and keep leading zeros, why
+verification rebuilds and compares the whole EM instead of parsing it, the
+`TypeError`/`ValueError` versus `False` semantics, why there is no CRT fault
+check, and why textbook RSA and PKCS#1 v1.5 have security caveats.

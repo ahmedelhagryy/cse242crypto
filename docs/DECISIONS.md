@@ -454,6 +454,167 @@ Every expected value was re-derived with `hashlib.sha256` and `hmac` before the
 vectors were committed. V2 cross-checks 1000 random SHA-256 messages and 1000
 random HMAC key/message pairs against those libraries in tests only.
 
+## P5 — RSA (C5)
+
+### Scope and API
+
+This phase implements:
+
+- `generate_keypair(bits=2048, e=65537) -> (public, private)`
+- `encrypt(m, public) -> int` and `decrypt(c, private) -> int`
+- `sign(message, private) -> bytes` and
+  `verify(message, signature, public) -> bool`
+- `sign_digest(digest32, private) -> bytes` and
+  `verify_digest(digest32, signature, public) -> bool`
+
+`public` is the `PublicKey(n, e)` named tuple and `private` is
+`PrivateKey(n, d, p, q, dp, dq, qinv)`, as planned in the earlier RSA key
+representation decision. Both are tuples, so plain unpacking works, and the
+consuming functions accept any two/seven-component iterable of ints.
+
+`sign_digest` and `verify_digest` are a deliberate change to the earlier
+agreement that the file tool would handle streamed digests later. The P6 file
+tool hashes a file incrementally and must sign the resulting 32-byte digest
+without reading or hashing the file again. Keeping the EMSA encoding in
+`rsa.py` avoids duplicating it in the file tool; `sign(message, private)` is
+exactly `sign_digest(sha256(message), private)`.
+
+### Key generation
+
+- `bits` must be an int (bool rejected) and at least **512**. The minimum is a
+  project choice: EMSA-PKCS1-v1_5 with SHA-256 needs a modulus of at least
+  496 bits, and 512 is the smallest conventional RSA test size. Production
+  keys must be 2048 bits or larger.
+- The split is `p_bits = bits // 2` and `q_bits = bits - p_bits`. For odd
+  `bits`, `q` gets the extra bit. `gen_prime` sets the top two bits of each
+  prime, so `p*q` has exactly `bits` bits; the bit-length check is retained as
+  defense in depth.
+- `e` must be an odd int at least 3 and smaller than `1 << (bits - 1)` (the
+  lower bound on `n`). The bound is written with a shift, not `**`.
+- One attempt is one `(p, q)` pair. `p == q`, `gcd(e, p-1) != 1`,
+  `gcd(e, q-1) != 1`, or a wrong modulus bit length rejects the attempt.
+  After `MAX_KEYGEN_ATTEMPTS = 100` failures, `generate_keypair` raises
+  `RuntimeError("could not generate a valid RSA key")` rather than looping
+  forever.
+- `d = modinv(e, lcm(p-1, q-1))`; the lcm is computed with the project's
+  `egcd`. `dp = d mod (p-1)`, `dq = d mod (q-1)` and `qinv = modinv(q, p)`.
+- As recorded earlier, `d` is not unique. The textbook input `d=2753` and the
+  lambda-form `d=413` both decrypt correctly; generated keys always use the
+  lambda form and are never asserted to equal 2753.
+
+### Raw RSA, CRT and fault checks
+
+`encrypt` validates the public key and requires `0 <= m < n`; `decrypt`
+validates the private key and requires `0 <= c < n`. Decryption (and signing)
+use Garner's formula:
+
+```text
+m1 = c**dp mod p
+m2 = c**dq mod q
+h  = qinv*(m1 - m2) mod p
+m  = m2 + h*q
+```
+
+This is roughly a factor of two to four faster than one exponentiation with
+`d` at the sizes used here.
+
+There is **no CRT fault check**. A check would recompute `s**e mod n` and
+compare, but the private tuple does not contain `e`; adding `e` would change
+the agreed key representation. A faulty CRT computation therefore produces a
+wrong result. In a real implementation, signatures should be verified with
+the public key immediately after signing, or the key representation should be
+extended to include `e`. Fault attacks on CRT are the reason this is
+documented rather than silently ignored.
+
+Raw RSA is textbook RSA: deterministic, unpadded and multiplicative. It must
+not be used for confidentiality. The course requires the raw API; the file
+tool uses AES-CBC for encryption and PKCS#1 v1.5 only for signatures.
+
+### EMSA-PKCS1-v1_5 (RFC 8017 Section 9.2)
+
+- `DigestInfo` is the DER encoding of the SHA-256 `AlgorithmIdentifier`
+  (`id-sha256` with NULL parameters) followed by an OCTET STRING. The 19-byte
+  prefix is `3031300d060960864801650304020105000420`, and
+  `tLen = 19 + 32 = 51`.
+- `EM = 0x00 || 0x01 || 0xFF...FF || 0x00 || DigestInfo || digest`, with
+  `k >= tLen + 11 = 62` bytes. At the boundary, `k = 62` uses exactly the
+  mandatory 8 padding bytes; `k = 61` raises `ValueError`.
+- Signatures are exactly `k` bytes; `to_bytes(k, "big")` preserves leading
+  zero bytes. A test searches for a signature whose first byte is zero and
+  confirms that it still has length `k` and verifies.
+- Verification rebuilds the whole canonical `EM` and compares all `k` bytes
+  in constant time. It never parses the recovered encoding, so a
+  non-canonical encoding (for example an extra `0x00` before `T`) is
+  rejected.
+- The comparison helper is private to `rsa.py` in P5. `mac.py` was checked and
+  has no comparison helper to reuse. The P6 file tool must **not** import the
+  private helper; a shared public helper will be promoted in P6 with the
+  user's approval.
+
+### Verification error semantics
+
+`verify_digest` distinguishes caller errors from bad signatures:
+
+- a non-bytes-like signature raises `TypeError`;
+- a digest whose length is not 32 bytes raises `ValueError`;
+- a bad signature — wrong byte length, all-zero, `s >= n`, invalid or
+  non-canonical `EM` — returns `False` and never raises;
+- a modulus too small to hold a SHA-256 DigestInfo (`k < 62`) returns
+  `False`.
+
+`verify` hashes the message first, so a non-bytes-like message raises
+`TypeError` from the SHA-256 module.
+
+### Key validation
+
+Public keys are exactly two ints with `n >= 2` and `e >= 3`; the consumer
+path does not require `e` to be odd, although key generation does.
+
+Private keys are checked structurally: seven ints, `p, q >= 2`, `p != q`,
+`n == p*q`, `d >= 1`, `dp == d mod (p-1)`, `dq == d mod (q-1)` and
+`(qinv*q) mod p == 1`. There is no primality test and no `e` check, for the
+reason given above. A malformed key therefore fails fast with
+`TypeError`/`ValueError` instead of producing a mysterious wrong result.
+
+### PKCS#1 v1.5 caveats and side channels
+
+- PKCS#1 v1.5 signatures are deterministic and have a long history of
+  Bleichenbacher-style forgery attacks when verifiers parse the encoding
+  loosely. This implementation avoids parsing by rebuilding and comparing.
+- RSA-PSS (RFC 8017 Section 8.1) is the modern randomized alternative; it is
+  not part of the required API.
+- The modular exponentiation is pure Python and not constant-time. Signing
+  and CRT decryption can leak timing information. This is a course library,
+  not a hardened implementation.
+- Key generation relies on 40 rounds of Miller–Rabin and `secrets` in
+  `numtheory.py`.
+
+### P5 test sources and cross-checks
+
+- RFC 8017 Section 9.2 and Appendix B.1: DigestInfo/EMSA-PKCS1-v1_5 layout.
+- RFC 8017 Section 8.2: RSASSA-PKCS1-v1_5.
+- The textbook example `p=61, q=53, e=17, d=2753, m=65 -> c=2790`, from
+  AGENTS.md Section 5.
+- RFC 8017 publishes no fixed SHA-256 PKCS#1 v1.5 signature vector, so V2
+  uses a deterministic cross-check: our signature bytes equal pycryptodome's
+  `pkcs1_15` signature, pycryptodome verifies ours, and ours verifies
+  pycryptodome's. The reference key is built with
+  `RSA.construct((n, e, d, p, q))` from our parameters, and the test asserts
+  that the reference-derived `dp`, `dq` and `invq` equal ours. Note that
+  pycryptodome's `u`/`invp` is `p**-1 mod q`, the opposite orientation from
+  PKCS#1 `qInv`; the tests compare `invq`, not `u`.
+- The 1000-message V2 loop and the V3 0..1000-byte loops use a cached
+  512-bit key. One 2048-bit key and a small set of messages are marked
+  `@pytest.mark.slow`. The 512-bit keys are test keys only and are not
+  secure.
+- The 496-bit and 488-bit boundary keys cannot come from
+  `generate_keypair` (minimum 512); the tests build them directly from
+  `gen_prime` and assert the exact `n.bit_length()` and `k` before using
+  them.
+- Mutation testing (documented in `docs/AI_USAGE.md`) confirms the tests
+  detect a swapped CRT recombination, a wrong padding length, a corrupted
+  DigestInfo byte, a wrong `dp`, and removal of the `p == q` rejection.
+
 ## Planned decisions carried from the approved plan
 
 These are recorded now so later phases do not silently re-litigate them.
