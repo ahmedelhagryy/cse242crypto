@@ -495,6 +495,89 @@ def test_v4_all_zero_signature_rejected(
     assert verify(b"zero", b"\x00" * _key_bytes(public.n), public) is False
 
 
+def test_v4_verify_uses_secrets_compare_digest(
+    monkeypatch: pytest.MonkeyPatch,
+    rsa_key: tuple[PublicKey, PrivateKey],
+) -> None:
+    """The final EM comparison must go through secrets.compare_digest."""
+
+    public, private = rsa_key
+    real = secrets.compare_digest
+    calls: list[tuple[bytes, bytes]] = []
+
+    def spy(left: bytes, right: bytes) -> bool:
+        calls.append((bytes(left), bytes(right)))
+        return real(left, right)
+
+    monkeypatch.setattr("secrets.compare_digest", spy)
+
+    signature = sign(b"constant-time compare", private)
+    assert verify(b"constant-time compare", signature, public) is True
+    assert len(calls) == 1
+    assert calls[0][0] == calls[0][1]
+
+    # A forged but well-formed signature still reaches the same comparison.
+    forged = bytes([signature[0] ^ 0x01]) + signature[1:]
+    assert verify(b"constant-time compare", forged, public) is False
+    assert len(calls) == 2
+    assert calls[1][0] != calls[1][1]
+
+
+def test_v4_verify_checks_signature_before_hashing(
+    monkeypatch: pytest.MonkeyPatch,
+    rsa_key: tuple[PublicKey, PrivateKey],
+) -> None:
+    """Public signature checks must run before the message is hashed.
+
+    The 4 KiB message is deliberately small: this test asserts the hash call
+    count, not elapsed time.  Hashes are the expensive part (~10.9 s for the
+    motivating 4 MB case), so a malformed signature must not trigger one.
+    """
+
+    public, _ = rsa_key
+    k = _key_bytes(public.n)
+    calls: list[int] = []
+    real_sha256 = rsa.sha256
+
+    def spy(data: bytes) -> bytes:
+        calls.append(len(data))
+        return real_sha256(data)
+
+    monkeypatch.setattr(rsa, "sha256", spy)
+
+    message = b"x" * 4096
+    assert verify(message, b"\x00" * (k - 1), public) is False  # wrong length
+    assert calls == []
+
+    assert verify(message, b"\xff" * k, public) is False  # s >= n
+    assert calls == []
+
+    # Control: a well-formed but bogus signature does reach the hash, which
+    # proves the spy is active and the two early exits above are real.
+    assert verify(message, b"\x00" * k, public) is False
+    assert calls == [len(message)]
+
+
+def test_v4_verify_rejects_small_modulus_before_hashing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key too small for a SHA-256 DigestInfo must fail before hashing."""
+
+    public = PublicKey(3233, 17)  # k = 2 bytes, far below the 62-byte minimum
+    calls: list[int] = []
+    real_sha256 = rsa.sha256
+
+    def spy(data: bytes) -> bytes:
+        calls.append(len(data))
+        return real_sha256(data)
+
+    monkeypatch.setattr(rsa, "sha256", spy)
+
+    assert _key_bytes(public.n) == 2
+    assert verify(b"small modulus", b"\x00\x01", public) is False
+    assert calls == []
+
+
 def test_v4_leading_zero_signature_kept_and_verified(
     rsa_key: tuple[PublicKey, PrivateKey],
 ) -> None:
@@ -584,9 +667,32 @@ def test_v4_keygen_supports_odd_bit_length() -> None:
     assert private.q.bit_length() == 257
 
 
+def test_v4_generated_keys_have_distinct_primes() -> None:
+    """Sanity check on real keygen output, not the mutation-5 guard.
+
+    Two independently drawn 256-bit primes are essentially never equal, so
+    this assertion is expected to pass on every run; it is a cheap property
+    check, not a test that can reliably catch a removed ``p == q`` rejection.
+    The guard for that mutation is the repeated-value test below, which
+    injects a constant from gen_prime.
+    """
+
+    for _ in range(5):
+        _, private = generate_keypair(bits=512)
+        assert private.p != private.q
+
+
 def test_v4_keygen_stops_after_100_failed_attempts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Mutation-5 guard: repeated gen_prime values exhaust the retry budget.
+
+    The fake always returns the same prime, so ``p == q`` rejects every
+    attempt and keygen must stop after exactly MAX_KEYGEN_ATTEMPTS pairs
+    instead of looping forever.  This is the test that catches removal of the
+    ``p == q`` check; the property test above almost never can.
+    """
+
     fixed = gen_prime(256)
     while egcd(65537, fixed - 1)[0] != 1:
         fixed = gen_prime(256)
@@ -608,6 +714,13 @@ def test_v4_keygen_stops_after_100_failed_attempts(
 def test_v4_keygen_rejects_wrong_modulus_bit_length(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A misbehaving gen_prime must abort keygen immediately, not be retried.
+
+    gen_prime sets the top two bits of every prime, so p*q always has the
+    requested bit length; the old ``continue`` was unreachable code that would
+    have hidden a broken generator behind up to 100 retries.
+    """
+
     p = gen_prime(255)
     q = gen_prime(255)
     while (
@@ -627,9 +740,9 @@ def test_v4_keygen_rejects_wrong_modulus_bit_length(
 
     monkeypatch.setattr(rsa, "gen_prime", fake_gen_prime)
 
-    with pytest.raises(RuntimeError, match="could not generate a valid RSA key"):
+    with pytest.raises(RuntimeError, match="gen_prime did not set the top two bits"):
         generate_keypair(bits=512)
-    assert len(calls) == 2 * MAX_KEYGEN_ATTEMPTS
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize(("bits", "k"), [(496, 62), (488, 61)])
@@ -757,6 +870,12 @@ def test_v4_type_errors(
         verify("message", signature, public)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         verify(b"types", "signature", public)  # type: ignore[arg-type]
+    # The message type is validated before the signature gates, so a
+    # non-bytes-like message raises even when the signature is malformed.
+    with pytest.raises(TypeError):
+        verify("message", b"\x00", public)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        verify("message", signature + b"\x00", public)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         sign_digest("x" * 32, private)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
