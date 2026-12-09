@@ -99,6 +99,237 @@ def session_keys(
 
 
 # ---------------------------------------------------------------------------
+# H1 — immutable decrypt snapshot
+# ---------------------------------------------------------------------------
+
+
+def _h1_container_pair(
+    aes_key: bytes,
+    mac_key: bytes,
+    plaintext_a: bytes,
+    plaintext_b: bytes,
+) -> tuple[bytes, bytes]:
+    """Build container A and container B with A's IV and valid PB ciphertext."""
+
+    blob_a = _h1_build_container(aes_key, mac_key, plaintext_a)
+    iv_a = blob_a[len(filetool.MAGIC) + 1 : filetool.HEADER_LEN]
+    ciphertext_b = filetool.modes.cbc_encrypt(aes_key, iv_a, plaintext_b)
+    blob_b = blob_a[:filetool.HEADER_LEN] + ciphertext_b + (b"\x00" * filetool.TAG_LEN)
+    return blob_a, blob_b
+
+
+def _h1_build_container(aes_key: bytes, mac_key: bytes, plaintext: bytes) -> bytes:
+    iv = b"H1-SNAPSHOT-TEST"
+    if len(iv) != filetool.IV_LEN:
+        raise AssertionError("invalid test IV length")
+    ciphertext = filetool.modes.cbc_encrypt(aes_key, iv, plaintext)
+    header = filetool.MAGIC + bytes([filetool.VERSION]) + iv
+    authenticator = filetool.mac.HMAC(mac_key)
+    authenticator.update(header)
+    authenticator.update(ciphertext)
+    return header + ciphertext + authenticator.digest()
+
+
+def _h1_install_after_auth_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    mutation,
+) -> None:
+    real_compare_digest = filetool.secrets.compare_digest
+    fired = False
+
+    def compare_digest(left: bytes, right: bytes) -> bool:
+        nonlocal fired
+        result = real_compare_digest(left, right)
+        if result and not fired:
+            fired = True
+            mutation()
+        return result
+
+    monkeypatch.setattr(filetool.secrets, "compare_digest", compare_digest)
+
+
+def _h1_extra_files(directory: Path, allowed: set[Path]) -> list[Path]:
+    return [path for path in directory.iterdir() if path not in allowed]
+
+
+def test_h1_path_replacement_after_auth(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    plaintext_a = b"snapshot plaintext AAA"
+    plaintext_b = b"attacker plaintext BBB"
+    blob_a, blob_b = _h1_container_pair(aes_key, mac_key, plaintext_a, plaintext_b)
+
+    container = tmp_path / "container.enc"
+    replacement = tmp_path / "replacement.enc"
+    output = tmp_path / "output.bin"
+    container.write_bytes(blob_a)
+    replacement.write_bytes(blob_b)
+
+    real_compare_digest = filetool.secrets.compare_digest
+    fired = 0
+
+    def replace_after_auth(left: bytes, right: bytes) -> bool:
+        nonlocal fired
+        result = real_compare_digest(left, right)
+        if result and fired == 0:
+            fired += 1
+            before_stat = os.stat(container)
+            os.replace(replacement, container)
+            after_stat = os.stat(container)
+            assert after_stat.st_ino != before_stat.st_ino
+            assert container.read_bytes() == blob_b
+        return result
+
+    monkeypatch.setattr(filetool.secrets, "compare_digest", replace_after_auth)
+
+    before_stat = os.stat(container)
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+        decrypted = output.read_bytes()
+    except filetool.FileToolError:
+        decrypted = None
+
+    after_stat = os.stat(container)
+    path_bytes = container.read_bytes()
+    assert fired == 1
+    assert before_stat.st_ino != after_stat.st_ino
+    assert path_bytes == blob_b
+    assert decrypted != plaintext_b
+    assert decrypted in (plaintext_a, None)
+
+    assert _h1_extra_files(tmp_path, {container, output, replacement}) == []
+
+
+def test_h1_in_place_mutation_after_auth(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    plaintext_a = b"in-place snapshot plaintext A"
+    plaintext_b = b"in-place attacker plaintext B"
+    blob_a, blob_b = _h1_container_pair(aes_key, mac_key, plaintext_a, plaintext_b)
+
+    container = tmp_path / "container.enc"
+    output = tmp_path / "output.bin"
+    container.write_bytes(blob_a)
+
+    ciphertext_b = blob_b[filetool.HEADER_LEN : -filetool.TAG_LEN]
+
+    def mutate() -> None:
+        with open(container, "r+b") as handle:
+            handle.seek(filetool.HEADER_LEN)
+            handle.write(ciphertext_b)
+
+    _h1_install_after_auth_mutation(monkeypatch, mutate)
+
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+        assert output.read_bytes() == plaintext_a
+    except filetool.FileToolError:
+        pass
+
+    assert _h1_extra_files(tmp_path, {container, output}) == []
+
+
+def test_h1_symlink_retarget_after_auth(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    plaintext_a = b"symlink snapshot plaintext A"
+    plaintext_b = b"symlink attacker plaintext B"
+    blob_a, blob_b = _h1_container_pair(aes_key, mac_key, plaintext_a, plaintext_b)
+
+    container_a = tmp_path / "container-a.enc"
+    container_b = tmp_path / "container-b.enc"
+    symlink = tmp_path / "container.enc"
+    output = tmp_path / "output.bin"
+    container_a.write_bytes(blob_a)
+    container_b.write_bytes(blob_b)
+    symlink.symlink_to(container_a)
+
+    def retarget() -> None:
+        symlink.unlink()
+        symlink.symlink_to(container_b)
+
+    _h1_install_after_auth_mutation(monkeypatch, retarget)
+
+    try:
+        filetool.decrypt_file(symlink, output, aes_key, mac_key)
+        assert output.read_bytes() == plaintext_a
+    except filetool.FileToolError:
+        pass
+
+    assert _h1_extra_files(
+        tmp_path, {container_a, container_b, symlink, output}
+    ) == []
+
+
+def test_h1_auth_failure_preserves_existing_output(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    wrong_mac_key = bytes((mac_byte ^ 0xFF) for mac_byte in mac_key)
+    plaintext = b"authenticated data"
+    container = tmp_path / "container.enc"
+    output = tmp_path / "output.bin"
+    sentinel = b"preserve this existing output"
+
+    iv = b"H1-FAIL-AUTH-!"
+    if len(iv) != filetool.IV_LEN:
+        iv = bytes(range(filetool.IV_LEN))
+    ciphertext = filetool.modes.cbc_encrypt(aes_key, iv, plaintext)
+    header = filetool.MAGIC + bytes([filetool.VERSION]) + iv
+    authenticator = filetool.mac.HMAC(mac_key)
+    authenticator.update(header)
+    authenticator.update(ciphertext)
+    container.write_bytes(header + ciphertext + authenticator.digest())
+    output.write_bytes(sentinel)
+
+    with pytest.raises(filetool.FileToolError, match="authentication failed"):
+        filetool.decrypt_file(container, output, aes_key, wrong_mac_key)
+
+    assert output.read_bytes() == sentinel
+    assert set(tmp_path.iterdir()) == {container, output}
+
+
+def test_h1_invalid_header_rejected_before_body_read(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+
+    class ForbiddenHMAC:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("HMAC was constructed for an invalid header")
+
+    monkeypatch.setattr(filetool.mac, "HMAC", ForbiddenHMAC)
+
+    bad_magic = tmp_path / "bad-magic.enc"
+    bad_magic.write_bytes(
+        b"XXXX" + bytes([filetool.VERSION]) + (b"\x00" * 16)
+        + (b"\x00" * 32) + (b"\x00" * filetool.TAG_LEN)
+    )
+    with pytest.raises(filetool.FileToolError, match="bad magic"):
+        filetool.decrypt_file(bad_magic, tmp_path / "bad-magic.out", aes_key, mac_key)
+
+    bad_version = tmp_path / "bad-version.enc"
+    bad_version.write_bytes(
+        filetool.MAGIC + b"\xFF" + (b"\x00" * 16)
+        + (b"\x00" * 32) + (b"\x00" * filetool.TAG_LEN)
+    )
+    with pytest.raises(filetool.FileToolError, match="unsupported container version"):
+        filetool.decrypt_file(bad_version, tmp_path / "bad-version.out", aes_key, mac_key)
+
+
+# ---------------------------------------------------------------------------
 # V1 — official vectors and container layout
 # ---------------------------------------------------------------------------
 
