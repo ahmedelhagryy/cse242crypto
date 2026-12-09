@@ -20,10 +20,15 @@ Security note: raw RSA is deterministic and multiplicative; it is included
 only because the course API requires it.  PKCS#1 v1.5 signatures are
 deterministic and are not a modern replacement for RSA-PSS.  See
 ``docs/DECISIONS.md`` for the full list of caveats.
+
+``secrets.compare_digest`` (an allowed import in AGENTS.md section 1) performs
+the fixed-width signature comparison, so verification does not exit early on
+the first differing byte.
 """
 
 from __future__ import annotations
 
+import secrets
 from typing import NamedTuple
 
 from .numtheory import egcd, gen_prime, modinv, modexp
@@ -231,21 +236,6 @@ def _emsa_pkcs1_v15_encode(
     return b"\x00\x01" + padding + b"\x00" + t
 
 
-def _constant_time_equal(left: bytes, right: bytes) -> bool:
-    """Compare two byte strings without an early exit on their contents.
-
-    The lengths are public (both are the modulus length ``k``), so the length
-    check can return early.  The loop always visits every byte.
-    """
-
-    if len(left) != len(right):
-        return False
-    difference = 0
-    for left_byte, right_byte in zip(left, right):
-        difference |= left_byte ^ right_byte
-    return difference == 0
-
-
 def generate_keypair(
     bits: int = 2048, e: int = 65537
 ) -> tuple[PublicKey, PrivateKey]:
@@ -284,7 +274,13 @@ def generate_keypair(
 
         n = p * q
         if n.bit_length() != bits:
-            continue
+            # gen_prime sets the top two bits of every prime, so p*q always
+            # has exactly ``bits`` bits.  Reaching this branch means the
+            # generator is broken; failing loudly beats 100 silent retries.
+            raise RuntimeError(
+                f"internal error: p*q has {n.bit_length()} bits, expected "
+                f"{bits}; gen_prime did not set the top two bits"
+            )
 
         if egcd(e, p - 1)[0] != 1 or egcd(e, q - 1)[0] != 1:
             continue
@@ -353,11 +349,23 @@ def sign(message: bytes, private: PrivateKey) -> bytes:
 def verify(message: bytes, signature: bytes, public: PublicKey) -> bool:
     """Verify a PKCS#1 v1.5 SHA-256 signature.
 
-    Returns ``False`` for any malformed or incorrect signature.  A non
-    bytes-like message is a caller error and raises ``TypeError``.
+    Returns ``False`` for any malformed or incorrect signature.  The cheap
+    public checks (key shape, modulus size, signature length, ``s < n``) run
+    *before* the message is hashed, so a malformed signature cannot force a
+    large hash of an attacker-supplied message.  The message type is checked
+    first, so a non bytes-like message still raises ``TypeError`` regardless
+    of the signature.
     """
 
-    return verify_digest(sha256(message), signature, public)
+    n = _validate_public(public)[0]
+    msg = _as_bytes_like(message, "message")
+    sig = _as_bytes_like(signature, "signature")
+    k = _key_bytes(n)
+    if k < _MIN_MODULUS_BYTES or len(sig) != k:
+        return False
+    if int.from_bytes(sig, "big") >= n:
+        return False
+    return verify_digest(sha256(msg), sig, public)
 
 
 def sign_digest(digest32: bytes, private: PrivateKey) -> bytes:
@@ -416,4 +424,6 @@ def verify_digest(
 
     recovered = modexp(s, e, n).to_bytes(k, "big")
     expected = _emsa_pkcs1_v15_encode(digest, k)
-    return _constant_time_equal(recovered, expected)
+    # Both buffers are exactly k bytes; compare_digest visits every byte
+    # regardless of where they differ (and returns False on a length mismatch).
+    return secrets.compare_digest(recovered, expected)
