@@ -577,4 +577,50 @@ VECTORS: tuple[Vector, ...] = (
             ),
         },
     ),
+    # --- P5: RSA (C5) -----------------------------------------------------
+    Vector(
+        id="V1-RSA-TEXTBOOK-61-53-17",
+        module="rsa",
+        source=(
+            "AGENTS.md section 5; elementary textbook RSA example "
+            "(p=61, q=53, e=17, d=2753), cross-checked with modular "
+            "exponentiation"
+        ),
+        description=(
+            "Textbook RSA raw encryption with n=3233: m=65 -> c=2790. The "
+            "tests also check all 3233 messages and the lambda-form exponent "
+            "413 = 2753 mod lcm(60, 52)"
+        ),
+        payload={
+            "n": 3233,
+            "e": 17,
+            "d": 2753,
+            "p": 61,
+            "q": 53,
+            "dp": 53,
+            "dq": 49,
+            "qinv": 38,
+            "m": 65,
+            "c": 2790,
+            "lambda_d": 413,
+        },
+    ),
+    Vector(
+        id="V1-RSA-DIGESTINFO-SHA256",
+        module="rsa",
+        source=(
+            "RFC 8017 Section 9.2 step 1 and Appendix B.1 (DigestInfo DER "
+            "for SHA-256, OID 2.16.840.1.101.3.4.2.1)"
+        ),
+        description=(
+            "EMSA-PKCS1-v1_5 DigestInfo prefix for SHA-256: 19 bytes before "
+            "the digest, tLen=51 and minimum modulus length k=62 bytes"
+        ),
+        payload={
+            "prefix": "3031300d060960864801650304020105000420",
+            "digest_len": 32,
+            "t_len": 51,
+            "min_k": 62,
+        },
+    ),
 )
