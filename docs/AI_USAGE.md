@@ -427,3 +427,55 @@ reuse); how the 64 KiB streaming works for hash/HMAC/sign/tag-check versus
 why CBC needs the whole file; how atomic writes and the overwrite policy
 work; exactly which failures exit 0/1/2/130; and why the `.sig` is over the
 digest and not over the file name.
+
+## Phase 7 — Documentation, benchmarks and final report (2026-12-09)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Adding `bench/bench.py`, a standard-library-only benchmark harness that
+  calls the public API (SHA-256, HMAC-SHA256, AES-CBC, RSA-2048, file tool).
+- Running the benchmark and copying the measured tables into
+  `docs/TEST_RESULTS.md` and `docs/REPORT.md`.
+- Collecting the real test counts (`pytest --collect-only -q`,
+  `pytest -q`, `pytest -q tests/test_rules.py`), the CI run URL and the phase
+  tags, and writing the two documents plus the P7 sections in `DECISIONS.md`,
+  this log and the README.
+- Reviewing the P7 diff and confirming that no frozen file changed.
+
+**What the AI was not used for**
+
+- No file under `cse242crypto/` was modified, and no existing test was
+  modified. P7 is documentation plus one benchmark script.
+- No benchmark result was estimated: every number in the documents comes from
+  the run recorded below, including the slow ones.
+- No dependency, CI workflow or AST-checker change was made. `bench/bench.py`
+  imports only the standard library and the package.
+
+**Verification performed**
+
+- Starting state: clean tree, branch `main`, HEAD `d409df0`, exact tag
+  `phase-6` locally and on `origin`.
+- Full suite: **594 passed** in 119 s (3 slow). Rules file: **132 passed** in
+  0.14 s. Per-file counts were collected with
+  `pytest --collect-only -q <file>` and sum to 594.
+- Benchmark: `python bench/bench.py --csv /tmp/opencode/p7-bench.csv` on
+  CPython 3.14.10, Linux x86-64, Intel Core i5-10300H. Total wall time
+  108.3 s. Results are reproduced in `docs/TEST_RESULTS.md` and
+  `docs/REPORT.md`; the CSV is generated outside the repository and not
+  committed.
+- Scope check: `git diff --stat` against `d409df0` shows only `README.md`,
+  `docs/TEST_RESULTS.md`, `docs/REPORT.md`, `docs/DECISIONS.md`,
+  `docs/AI_USAGE.md` and the new `bench/bench.py`. `git status` is otherwise
+  clean, and no key, container, signature or benchmark output is tracked.
+- `phase-6` was not moved, recreated or deleted.
+
+**Team follow-up**
+
+Each member should be able to explain: why the benchmark uses fixed public
+keys and messages (no secrets in results), why 1 MiB is excluded and where it
+is covered instead, why decryption is about twice as slow as encryption, why
+RSA key-generation time varies, why the file tool is slightly slower than raw
+CBC, and why the report explicitly says the library is not audited and not
+production-grade.

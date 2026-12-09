@@ -883,6 +883,81 @@ file locking, symlink attack protection, or metadata (name/mtime) storage in
 the container. The tool protects file contents and integrity, not the file
 name or its metadata. Keys are separate files, not a keystore.
 
+## P7 — Documentation, benchmarks and final report
+
+### Scope and non-goals
+
+P7 changes only P7 artefacts: `docs/TEST_RESULTS.md`, `docs/REPORT.md`,
+`docs/DECISIONS.md`, `docs/AI_USAGE.md`, `README.md` status/links, and the new
+`bench/bench.py`. No file under `cse242crypto/` changed, no test changed, and
+`pyproject.toml`, the CI workflow and the AST checker are untouched. The final
+suite therefore still contains the same 594 tests that were green at
+`phase-6`.
+
+### Report location
+
+The report is `docs/REPORT.md`, a single Markdown document, rather than a
+`report/` directory of section files. The AGENTS layout proposed
+`report/`; a single file keeps cross-references, word count and conversion to
+Word/PDF simple, and keeps all documentation under `docs/`. The README layout
+section was updated accordingly.
+
+### Benchmark harness
+
+- `bench/bench.py` is the only new infrastructure. It is a standalone script,
+  not a pytest test, so the default test run stays at ~2 minutes.
+- It imports only the standard library (`time`, `statistics`, `platform`,
+  `csv`, `tempfile`, `os`, `sys`) plus the public project API. It does not
+  import any reference crypto library, does not monkey-patch the package, and
+  does not modify algorithms.
+- Measured operations: SHA-256, HMAC-SHA256, AES-CBC encrypt and decrypt,
+  RSA-2048 key generation, RSA sign and verify, and the file tool's
+  `encrypt_file`/`decrypt_file`.
+- Sizes: 1 KiB, 64 KiB, 256 KiB. A 1 MiB row was intentionally excluded: one
+  CBC encryption of 1 MiB takes about 13 s and one decryption about 29 s on
+  the benchmark machine, which makes the full matrix unreasonably long. The
+  1 MiB round trip is still covered by a slow test. This is a documented
+  workload limit, not a silently reduced benchmark.
+- Repetitions: 3 per data size, 3 per RSA key generation, 20 per RSA
+  sign/verify (cheap operations). Warm-up: one untimed 1 KiB call per
+  operation before its timed repetitions. The implementation is pure Python
+  with no JIT, so the warm-up only removes first-call allocation noise.
+- Reported: mean and median wall time, plus throughput in MiB/s where a data
+  size applies. `--csv PATH` writes the raw rows.
+- No PNG charts were generated. The AGENTS plan mentioned charts, but P7
+  scope is documentation, and a chart adds binary artefacts for no analytical
+  value beyond the tables. The CSV option keeps the data available if charts
+  are wanted later.
+- Benchmarks were run locally on CPython 3.14.10 (the development venv).
+  CI covers 3.10–3.12 but does not run the benchmark. The interpreter,
+  platform and CPU are printed by the script and recorded with the results,
+  because absolute timings are machine-specific.
+
+### Test-results evidence
+
+`docs/TEST_RESULTS.md` records only measured values: 594 passed in the full
+suite, 132 in the rules file, per-file counts from `--collect-only`, and the
+mutation tables as they were run in P5, the P6 pre-step and P6. It cites the
+last code-bearing green CI run (commit `d409df0`, run 48326190636) rather than
+a documentation-only run, because P7 changes no package or test code. Local
+timings are from the same machine as the benchmarks.
+
+The earlier plan said `TEST_RESULTS.md` would list every vector's
+source and result individually. The document instead lists the 31 vectors by
+module with their sources and points at `tests/vectors.py` for the exact IDs
+and payloads: a duplicate table would rot as soon as a vector is added. This
+is a documentation simplification, not a reduction in verification.
+
+### Correction to the earlier `all` plan
+
+The "Planned decisions" section below says `all FILE` would use `./keys` by
+default and write to `./out` unless `-o` is given. The implemented behaviour
+in P6 is: `all FILE --keys DIR` requires the keys directory explicitly and
+writes `FILE.enc` and `FILE.sig`; only the interactive mode (no command) uses
+`./keys`. This is intentional: a destructive `all` should not silently pick a
+key directory, and `FILE.enc`/`FILE.sig` keep outputs next to the input. The
+P6 section and README describe the real behaviour.
+
 ## Planned decisions carried from the approved plan
 
 These are recorded now so later phases do not silently re-litigate them.

@@ -4,9 +4,21 @@ A from-scratch cryptography library for the CSE242 course project. The goal is
 to implement AES-128, CBC/CTR modes, SHA-256, HMAC-SHA256 and RSA directly from
 the official standards, with no cryptographic library used inside the package.
 
-**Status:** Phase 6 — all six parts implemented and tested: number theory (C1),
-AES-128 with GF(2^8) (C2), CBC/CTR with PKCS#7 (C3), SHA-256 with HMAC-SHA256
-(C4), RSA with PKCS#1 v1.5 signatures (C5), and the file tool (C6).
+**Status:** Phase 7 — all six components are implemented and tested: number
+theory (C1), AES-128 with GF(2^8) (C2), CBC/CTR with PKCS#7 (C3), SHA-256 with
+HMAC-SHA256 (C4), RSA with PKCS#1 v1.5 signatures (C5), and the file tool (C6).
+The P7 documentation, benchmark suite and final report are complete.
+
+**Documentation**
+
+- [Test results](docs/TEST_RESULTS.md) — final counts, vectors, mutation
+  tables, CI runs and known risks.
+- [Final report](docs/REPORT.md) — design, implementation, testing,
+  benchmarks and security discussion.
+- Oral-exam walkthroughs: [RSA](docs/EXPLAIN_rsa.md),
+  [file tool](docs/EXPLAIN_filetool.md).
+- [Design decisions](docs/DECISIONS.md) and
+  [AI usage log](docs/AI_USAGE.md).
 
 **Phase numbering note:** C3 was delivered early and is tagged `phase-3`; the
 plan's C4 (SHA-256/HMAC) is tagged `phase-4`. Tag numbers record chronological
@@ -38,6 +50,19 @@ fails on forbidden imports, the built-in `pow`/`__pow__`, `math.gcd`,
 `eval`/`exec`/`compile`, unsafe dynamic imports, forbidden builtins lookups, or
 a literal 256-entry table (flat, nested, concatenated or otherwise disguised)
 in any module.
+
+## Run the benchmarks
+
+```bash
+python bench/bench.py
+python bench/bench.py --csv /tmp/cse242-bench.csv
+```
+
+The script uses only the standard library and the public project API. It
+reports SHA-256, HMAC-SHA256, AES-CBC encryption/decryption, RSA key
+generation/signing/verification and file-tool timings for 1 KiB, 64 KiB and
+256 KiB inputs, with the environment, repetition count and warm-up policy.
+Measured results are in [docs/REPORT.md](docs/REPORT.md).
 
 ## File tool usage
 
@@ -137,9 +162,8 @@ keys silently.
 ```text
 cse242crypto/   library package (modules added phase by phase)
 tests/          pytest tests, official vectors and the rule checker
-bench/          performance comparison (later phase)
-docs/           decisions, AI usage log, test results, explainers
-report/         8–10 page project report (later phase)
+bench/          reproducible benchmarks (bench.py)
+docs/           decisions, AI usage log, test results, report, explainers
 ```
 
 ## Standards and references
