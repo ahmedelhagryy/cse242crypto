@@ -357,3 +357,73 @@ are safe to evaluate before hashing, why the small-modulus gate matters, why
 the `gen_prime` top-two-bits contract makes the modulus retry unreachable,
 and why the repeated-value keygen test (not the property test) is the guard
 for removing the `p == q` check.
+
+## Phase 6 — File tool (C6, 2026-12-09)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Auditing the prerequisites before writing code: `mac.HMAC` has
+  `update`/`digest` and `sha256.SHA256` has `update`/`digest`, so the tool can
+  stream without modifying frozen modules.
+- Writing the P6 tests and the API stub first, then the implementation of
+  `filetool.py` and `__main__.py`.
+- Running the mutation matrix and the clean gates, and drafting the docs.
+
+**What the AI was not used for**
+
+- No P0–P5 module was modified. The only cross-phase change in this phase is
+  the previously approved P6 pre-step.
+- No dependency, CI, `pyproject.toml` or rule-checker change.
+- No reference library inside the package; pycryptodome/hashlib/hmac appear
+  only in tests.
+
+**Test-first evidence**
+
+Stub run: **18 failed, 1 passed, 33 errors**. All 150 recorded failure
+reasons were `NotImplementedError` (no import or collection errors). The one
+passing test was the `.gitignore` hygiene check, which does not call the stub.
+Fixture setup errors are the session keygen fixture raising
+`NotImplementedError`.
+
+**Final results**
+
+- `tests/test_filetool.py`: **53 passed** (52 before the tag-order test).
+- Full suite: **594 passed** (541 previous + 53 new).
+- `tests/test_rules.py`: **132 passed**.
+
+**Mutation results**
+
+Each mutation was applied after deleting `__pycache__`, exercised with
+`pytest -q tests/test_filetool.py -m "not slow"`, then restored with
+`git checkout` and an empty diff/status check:
+
+1. skip tag verification: 7 tests failed (wrong MAC key, tag flips, tag-order
+   spy);
+2. constant IV: container-layout and IV-uniqueness tests failed;
+3. verify the tag after decrypting: the tag-order spy test failed;
+4. allow AES key == MAC key: both key-separation tests failed;
+5. off-by-one in the tag slice: 10 round-trip tests failed;
+6. sign the file name instead of the digest: the pycryptodome cross-check,
+   `all`, modified-file and CLI tests failed.
+
+Post-restore gate: 53/53 filetool, 594/594 full, 132/132 rules, clean tree.
+
+**CLI and interactive checks**
+
+Subprocess tests cover the full workflow, exit codes 0/1/2, the `error:`
+prefix with no traceback, interactive mode with existing keys, the
+"no keys / answer n" and "no keys / answer y" paths, and running from a
+different working directory. A live demo transcript is included in the
+phase-6 report.
+
+**Team follow-up**
+
+Each member must be able to explain: the CSE2 byte layout and why the tag
+covers the header; why encrypt-then-MAC is used and why the tag is checked
+before CBC; why AES and MAC keys must be separate (and why a prefix counts as
+reuse); how the 64 KiB streaming works for hash/HMAC/sign/tag-check versus
+why CBC needs the whole file; how atomic writes and the overwrite policy
+work; exactly which failures exit 0/1/2/130; and why the `.sig` is over the
+digest and not over the file name.

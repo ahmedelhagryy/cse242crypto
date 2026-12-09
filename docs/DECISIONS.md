@@ -709,6 +709,180 @@ empty diff:
 
 Final state: 85/85 RSA tests, 541/541 full suite, 132/132 rules.
 
+## P6 — File tool (C6)
+
+### Scope
+
+Two new modules: `cse242crypto/filetool.py` (container, key files, commands)
+and `cse242crypto/__main__.py` (entry point for `python -m cse242crypto`). The
+frozen P0–P5 modules were not modified. `filetool.py` imports only `argparse`,
+`os`, `secrets`, `sys`, `collections.abc`, and our own `mac`, `modes`, `rsa`
+and `sha256` modules.
+
+Commands: `keygen`, `encrypt`, `decrypt`, `hmac`, `hash`, `sign`, `verify`,
+`all`, plus an interactive mode when no command is given.
+
+### Container format
+
+```text
+offset 0   : b"CSE2"              magic (4 bytes)
+offset 4   : 0x01                  version (1 byte)
+offset 5   : IV                   16 random bytes
+offset 21  : ciphertext           AES-128-CBC + PKCS#7, n * 16 bytes, n >= 1
+offset 21+ct: tag                 HMAC-SHA256, 32 bytes
+```
+
+Minimum size is `21 + 16 + 32 = 69` bytes. The IV is fresh
+`secrets.token_bytes(16)` per encryption, so encrypting the same plaintext
+twice yields different containers. The tag is
+
+```text
+tag = HMAC-SHA256(mac_key, magic || version || IV || ciphertext)
+```
+
+i.e. everything before the tag, so the header is authenticated too (flipping
+the version or IV is detected).
+
+### Why encrypt-then-MAC
+
+The MAC is computed over the ciphertext, and the receiver verifies it before
+touching CBC. This is the standard encrypt-then-MAC construction: it avoids
+the padding-oracle and MAC-then-encrypt pitfalls. In this tool the ordering is
+literal: the HMAC is computed over the file in 64 KiB chunks, compared with
+`secrets.compare_digest`, and only a successful comparison leads to reading
+the ciphertext, calling `modes.cbc_decrypt`, and atomically writing the output.
+A wrong tag produces a clean error and **no output file**. A test spies on
+`cbc_decrypt` and proves it is not called for a bad tag, which keeps the CBC
+padding-oracle risk unreachable here; the underlying `modes.cbc_decrypt` API
+still documents that it has no oracle protection of its own.
+
+### Key separation
+
+`check_key_separation` refuses an AES key equal to the MAC key and a MAC key
+that starts with the AES key (the practical form of accidental reuse when the
+two files are concatenated or copied). `encrypt_file` and `decrypt_file` call
+it as well, so the refusal is not only a CLI nicety. Key generation retries
+the random MAC key in the (negligible) event of a collision.
+
+### Key files and permissions
+
+- `aes.key` — bare hex of 16 bytes.
+- `mac.key` — bare hex of 32 bytes.
+- `rsa_private.key` — `n`, `d`, `p`, `q`, `dp`, `dq`, `qinv` as `name = hex`
+  lines.
+- `rsa_public.key` — `n`, `e` as `name = hex` lines.
+
+The parser is strict: bad hex, odd-length hex, empty values, non-positive
+integers, unknown fields, duplicate fields and missing fields are user errors.
+Blank lines and `#` comments are skipped.
+
+Secret files (`aes.key`, `mac.key`, `rsa_private.key`) are created with
+`os.open(..., 0o600)` inside the atomic-write helper, so they never exist with
+a permissive mode, not even briefly. `rsa_public.key` uses 0o644 (subject to
+the process umask). `keygen` refuses to overwrite existing key files without
+`--force`.
+
+The `hmac FILE --mackey M` command accepts any non-empty key length, because
+it is a general HMAC utility and the RFC 4231 vectors use 20-byte keys.
+Container commands require exactly 32 bytes for the MAC key.
+
+### Constant-time tag comparison
+
+The tag comparison uses `secrets.compare_digest`, the same policy as `rsa.py`
+(see the P6 pre-step). No private helper is imported from another module. The
+lengths are public (32-byte tag), so the comparison is constant-time in the
+content dimension that matters.
+
+### Output paths, overwrite policy and atomic writes
+
+- `encrypt FILE` → default `FILE.enc`.
+- `decrypt IN` → default `IN` with a trailing `.enc` removed, then `.dec`
+  appended; it never defaults to the original file name.
+- `sign FILE` → default `FILE.sig`.
+- `all FILE` → `FILE.enc` and `FILE.sig`.
+- `--force` allows overwriting an existing output; without it the command
+  refuses. Input path == output path is always refused.
+- Writes go to a uniquely named temporary file in the destination directory,
+  created with the final mode, flushed, `fsync`-ed, and `os.replace`-d over the
+  destination. A failed run leaves no partial output; the temporary file is
+  removed. The existence check is best-effort (there is no locking), which is
+  acceptable for a course tool.
+
+### Interactive mode
+
+With no command, the tool prompts `File name to protect:` and then runs `all`
+against `./keys`. If `./keys` is missing it prints a notice and asks
+`[y/N]`. Only `y`/`yes` generates a 2048-bit key set; anything else is a clean
+error. It never generates keys silently. Empty input or EOF is a user error;
+Ctrl+C exits 130.
+
+### Error semantics
+
+User errors raise `FileToolError`, which `main` prints as `error: ...` on
+stderr and maps to exit code 1. Argparse usage errors exit 2. `verify` prints
+`VALID`/`INVALID` and returns 0/1; an invalid signature is not a tool error.
+Ctrl+C returns 130. Unexpected exceptions are not swallowed, so genuine bugs
+still produce a traceback instead of a misleading message.
+
+### Signatures
+
+`sign` hashes the file with the project's incremental SHA-256 in 64 KiB
+chunks and calls `rsa.sign_digest` (RSASSA-PKCS1-v1_5, RFC 8017 Sections 8.2
+and 9.2). `verify` recomputes the digest the same way and calls
+`rsa.verify_digest`. The file name, size and metadata are **not** part of the
+signed data; a mutation that signs the file name instead is caught by the
+pycryptodome cross-check and by `verify` itself. Signing never re-reads the
+file into one buffer.
+
+### Memory limit and performance
+
+Hashing, HMAC, signing and container tag verification stream in 64 KiB
+chunks, so arbitrarily large files are fine for those operations. CBC needs
+the whole plaintext/ciphertext at once, so `encrypt_file`/`decrypt_file` load
+the file (peak memory is roughly three times the file size). Pure-Python AES
+measured about **0.04 MB/s** on the development machine (1 MB encrypt +
+decrypt ≈ 51 s); the 1 MB round-trip test is therefore marked
+`@pytest.mark.slow`, and the README states the limit. The spec's 0.1–0.5 MB/s
+estimate is optimistic for this environment.
+
+### Repository hygiene
+
+`.gitignore` covers `keys/`, `*.key`, `*.enc`, `*.sig` and `*.dec`; a test
+asserts this. Tests and demos write only into pytest temporary directories or
+ignored paths. No key material is committed.
+
+### Testing and mutation results
+
+52 tests at first (53 after the tag-order test), covering the four required
+levels: official SHA-256/HMAC vectors through the file path and the exact
+container layout (V1); 200 random files cross-checked against
+`hashlib`/`hmac` and pycryptodome signatures in both directions (V2); round
+trips for 0, 1, 15, 16, 17, 64 KiB, 64 KiB + 1 and 1 MB (V3); tampering in
+every container region, truncation, malformed headers, wrong keys, key reuse,
+overwrite policy, corrupt key files, POSIX modes, subprocess CLI, interactive
+mode and `.gitignore` (V4).
+
+Mutation checks (each applied after clearing `__pycache__`, then restored and
+verified with an empty diff):
+
+| Mutation | Result |
+|---|---|
+| a skip tag verification | 7 tests fail (wrong MAC, tag flips, tag-order spy) |
+| b constant IV | container-layout and IV-uniqueness tests fail |
+| c verify tag after decrypting | tag-order spy test fails |
+| d allow AES key == MAC key | both key-separation tests fail |
+| e off-by-one tag slice | 10 tests fail (all round trips) |
+| f sign the file name | V2 cross-check, `all`, modified-file and CLI tests fail |
+
+Final state: 53/53 filetool tests, 594/594 full suite, 132/132 rules.
+
+### Deliberately out of scope
+
+No streaming CBC implementation, compression, password-based key derivation,
+file locking, symlink attack protection, or metadata (name/mtime) storage in
+the container. The tool protects file contents and integrity, not the file
+name or its metadata. Keys are separate files, not a keystore.
+
 ## Planned decisions carried from the approved plan
 
 These are recorded now so later phases do not silently re-litigate them.
