@@ -154,11 +154,25 @@ a signature starting with `0x00` and checks that it still verifies.
 
 ## `verify(message, signature, public)` and `verify_digest(digest32, signature, public)`
 
-`verify` is exactly:
+`verify` checks the cheap public values before hashing:
 
 ```python
-verify_digest(sha256(message), signature, public)
+n = public.n
+msg = bytes(message)            # TypeError if not bytes-like
+sig = bytes(signature)          # TypeError if not bytes-like
+k = (n.bit_length() + 7) // 8
+if k < 62 or len(sig) != k:
+    return False
+if int.from_bytes(sig, "big") >= n:
+    return False
+return verify_digest(sha256(msg), sig, public)
 ```
+
+The message type is checked first, so a non-bytes-like message raises
+`TypeError` even when the signature is malformed. The length and `s < n` gates
+are public values, so there is no side-channel concern; they exist so a
+malformed signature cannot force a multi-second hash of an attacker-supplied
+message (about 10.9 s for 4 MB with this pure-Python SHA-256).
 
 `verify_digest`:
 
@@ -171,7 +185,7 @@ verify_digest(sha256(message), signature, public)
 5. Convert to an integer `s`; if `s >= n`, return `False`.
 6. Recover `EM_recovered = s^e mod n`, left-padded to `k` bytes.
 7. Rebuild the canonical `EM` from the digest.
-8. Compare all `k` bytes in constant time and return the result.
+8. Compare all `k` bytes with `secrets.compare_digest` and return the result.
 
 Why rebuild instead of parse? Parsing the recovered bytes is where many
 historical PKCS#1 v1.5 verification bugs lived: a parser may accept extra
@@ -179,9 +193,10 @@ bytes, wrong lengths, or a non-canonical structure. Rebuilding the one and
 only valid `EM` and comparing the whole thing is simpler and rejects any
 deviation, including an extra `0x00` before `T`.
 
-Why constant-time compare? For signatures the value is public, but the helper
-is written without an early exit on the contents as a general hygiene rule.
-The lengths are public, so an early length check is fine.
+Why constant-time compare? For signatures the value is public, but
+`secrets.compare_digest` avoids an early exit on the first differing byte as
+a general hygiene rule. The lengths are public, so an early length check is
+fine.
 
 What raises and what returns `False`?
 

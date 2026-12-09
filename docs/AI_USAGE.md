@@ -297,3 +297,63 @@ boundary, why signatures are exactly `k` bytes and keep leading zeros, why
 verification rebuilds and compares the whole EM instead of parsing it, the
 `TypeError`/`ValueError` versus `False` semantics, why there is no CRT fault
 check, and why textbook RSA and PKCS#1 v1.5 have security caveats.
+
+## Phase 6 pre-step — approved P5 hardening (2026-12-09)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+This was an explicitly approved cross-phase edit to the already tagged P5
+module, requested before P6 feature work. The `phase-5` tag was not moved.
+Scope: `cse242crypto/rsa.py`, `tests/test_rsa.py`, and the documentation
+listed here.
+
+**What the AI was used for**
+
+- Inspecting the AST rules checker and confirming that `secrets` is allowed
+  (`FORBIDDEN_MODULES` in `tests/rules_checker.py`, plus the explicit
+  `import secrets` case in `tests/test_rules.py`).
+- Auditing `mac.py` and `modes.py` for hand-written comparisons (report only;
+  neither file was modified).
+- Proving that `numtheory.gen_prime` forces the top two bits, which makes the
+  `n.bit_length()` retry unreachable.
+- Writing the failing tests first, then the patch, then the mutation matrix.
+
+**What the AI was not used for**
+
+- No test was relaxed. Four new tests were written and failed before the
+  patch for the expected reasons.
+- No checker rule was changed to accommodate the patch.
+- No `_util.py` was created; the earlier shared-helper proposal was
+  superseded by using `secrets.compare_digest` directly.
+
+**Verification performed**
+
+- Test-first run: **4 failed, 81 passed**. The failures were exactly the four
+  intended gaps: `compare_digest` not called (0 calls), the hash running on a
+  wrong-length signature (4096 bytes), the hash running on a too-small modulus
+  (13 bytes of message), and the bit-length retry producing the generic
+  `RuntimeError` instead of the invariant error.
+- After the patch: `tests/test_rsa.py` **85/85**, full suite **541/541**,
+  `tests/test_rules.py` **132/132**.
+- Mutation checks, each after deleting `__pycache__` and each restored with an
+  empty `git diff` / `git status`:
+  1. `compare_digest` -> `==`: the spy test failed (0 calls);
+  2. drop the comparison (`return True`): 12 tests failed;
+  3. invariant `raise` -> `continue`: the bit-length test failed;
+  4. remove the length gate: the pre-hash spy test failed;
+  5. move the length gate after the hash: the pre-hash spy test failed;
+  6. remove the `s >= n` gate: the pre-hash spy test failed;
+  7. remove the `k < 62` gate from `verify`: the small-modulus spy test
+     failed.
+- Final clean gate: 85/85 RSA, 541/541 full, 132/132 rules, clean working
+  tree, before pushing.
+
+**Team follow-up**
+
+Each member must be able to explain: why `secrets.compare_digest` is
+preferred to `==` even though a signature is public, why the message type
+check must come before the signature gates, why the length and `s < n` gates
+are safe to evaluate before hashing, why the small-modulus gate matters, why
+the `gen_prime` top-two-bits contract makes the modulus retry unreachable,
+and why the repeated-value keygen test (not the property test) is the guard
+for removing the `p == q` check.

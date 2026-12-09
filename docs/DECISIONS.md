@@ -546,10 +546,11 @@ tool uses AES-CBC for encryption and PKCS#1 v1.5 only for signatures.
   in constant time. It never parses the recovered encoding, so a
   non-canonical encoding (for example an extra `0x00` before `T`) is
   rejected.
-- The comparison helper is private to `rsa.py` in P5. `mac.py` was checked and
-  has no comparison helper to reuse. The P6 file tool must **not** import the
-  private helper; a shared public helper will be promoted in P6 with the
-  user's approval.
+- The comparison helper was private to `rsa.py` in P5. It has since been
+  replaced by `secrets.compare_digest` in the approved P6 pre-step (see
+  below), so there is no private helper left for the file tool to import.
+  `mac.py` has no comparison helper either; the file tool's tag check will use
+  `secrets.compare_digest` directly.
 
 ### Verification error semantics
 
@@ -614,6 +615,99 @@ reason given above. A malformed key therefore fails fast with
 - Mutation testing (documented in `docs/AI_USAGE.md`) confirms the tests
   detect a swapped CRT recombination, a wrong padding length, a corrupted
   DigestInfo byte, a wrong `dp`, and removal of the `p == q` rejection.
+
+## P6 pre-step — approved cross-phase hardening of `rsa.py`
+
+This patch was approved before P6 feature work. It is recorded under P6
+because P5 is complete and tagged; **the `phase-5` tag was not moved**. Scope:
+`cse242crypto/rsa.py` and `tests/test_rsa.py`, plus the documentation updates
+in this file, `docs/AI_USAGE.md` and `docs/EXPLAIN_rsa.md`. No `_util.py` was
+created.
+
+### Item 1 — `secrets.compare_digest`
+
+- The hand-written `_constant_time_equal` loop is deleted. Verification now
+  ends with `secrets.compare_digest(recovered, expected)`.
+- `secrets` is an allowed import (AGENTS.md Section 1), and the AST rules
+  checker already permits it: `secrets` is absent from `FORBIDDEN_MODULES` in
+  `tests/rules_checker.py`, and `tests/test_rules.py` asserts that
+  `import secrets` yields no violation. No checker change was needed.
+- A spy test patches `secrets.compare_digest` and asserts one call for a valid
+  signature and one for a forged signature, so the comparison cannot silently
+  revert to `==`.
+- Audit of the other modules (report only, unchanged):
+  - `mac.py` has no byte-content comparison and no tag-check function. The
+    file tool will need `secrets.compare_digest` for its encrypt-then-MAC tag
+    check.
+  - `modes.py` compares PKCS#7 padding with
+    `payload[-n:] != bytes([n]) * n`. That is a C-level `bytes` comparison
+    that short-circuits, but padding bytes are not a keyed secret and the
+    real CBC padding-oracle issue is architectural. Left unchanged and listed
+    as an optional hygiene follow-up.
+
+### Item 2 — `p != q` coverage
+
+- The repeated-value keygen test is kept and documented as the mutation-5
+  guard: a fake `gen_prime` returns one constant, so `p == q` rejects every
+  attempt and the 100-attempt limit becomes observable.
+- A new property test generates five 512-bit keys and asserts `p != q`.
+- Honesty note: two independently drawn 256-bit primes are essentially never
+  equal, so that property test will almost never fail. It is a sanity check,
+  not the regression guard.
+
+### Item 3 — modulus bit-length invariant
+
+`numtheory.gen_prime` forces the top two bits:
+
+```python
+top_two_bits = 0b11 << (bits - 2)
+candidate = secrets.randbits(bits) | top_two_bits | 1
+```
+
+Therefore `p >= 3*2^(p_bits-2)` and `q >= 3*2^(q_bits-2)`, so
+`n = p*q >= 9*2^(bits-4) = (9/16)*2^bits > 2^(bits-1)`, while `n < 2^bits`.
+Hence `n.bit_length() == bits` always, and the old `continue` was unreachable.
+
+Decision: replace the retry with a loud `RuntimeError` ("internal error: p*q
+has ... bits, expected ...; gen_prime did not set the top two bits"). A
+generator that violates its contract must not be hidden behind up to 100
+retries. The test changed from "exhausts 100 attempts" to "raises after the
+first pair".
+
+### Item 4 — validate the signature before hashing
+
+`verify` now performs, in order: public-key validation, message type check,
+signature type check, `k >= 62` and `len(signature) == k`, `s < n`, and only
+then `sha256`. Motivation: the old order hashed first, so a 4 MB message with
+a malformed signature spent about 10.9 s before returning `False`.
+
+The message type is checked before the signature gates, so a non-bytes-like
+message still raises `TypeError` even when the signature is malformed; tests
+cover both mixed cases. Every gate before the hash uses public values, so
+there is no side-channel concern.
+
+`verify_digest` keeps its own full sequence, so direct callers behave exactly
+as before. The small-modulus test uses the textbook key `(3233, 17)`:
+`k = 2 < 62`, so `verify` returns `False` without hashing, and a spy asserts
+`sha256` was never called.
+
+### Mutation results for this patch
+
+Each mutation was applied after deleting `__pycache__`, run against
+`tests/test_rsa.py`, then restored with `git checkout` and verified with an
+empty diff:
+
+| Mutation | Result |
+|---|---|
+| a1 `compare_digest` -> `==` | compare_digest spy test fails |
+| a2 drop the comparison (`return True`) | 12 tests fail (spy plus the forged/message/key tests) |
+| b invariant `raise` -> `continue` | bit-length test fails (generic message mismatch) |
+| c1 remove the length gate | pre-hash spy test fails (hash called) |
+| c2 move the length gate after the hash | pre-hash spy test fails |
+| c3 remove the `s >= n` gate | pre-hash spy test fails |
+| c4 remove the `k < 62` gate from `verify` | small-modulus spy test fails |
+
+Final state: 85/85 RSA tests, 541/541 full suite, 132/132 rules.
 
 ## Planned decisions carried from the approved plan
 
