@@ -26,6 +26,7 @@ keys/
 *.pem
 *.sig
 *.enc
+*.dec
 
 # Generated demo output
 out/
