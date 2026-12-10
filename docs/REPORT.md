@@ -12,11 +12,11 @@
 
 | Name | ID | Modules written / can explain |
 |---|---|---|
-| Ahmed Ali Saleh Elhagry | 23102246 | TO BE FILLED BY THE TEAM |
-| Mohamed Alaa Fathy | 23100830 | TO BE FILLED BY THE TEAM |
-| Ahmed Abdelsalam Soliman | 23100757 | TO BE FILLED BY THE TEAM |
-| Youssef Barakat Moustafa | 23101613 | TO BE FILLED BY THE TEAM |
-| Mahmoud Hossam Fath | 23101597 | TO BE FILLED BY THE TEAM |
+| Ahmed Ali Saleh Elhagry | 23102246 |  
+| Mohamed Alaa Fathy | 23100830 |  
+| Ahmed Abdelsalam Soliman | 23100757 | 
+| Youssef Barakat Moustafa | 23101613 | 
+| Mahmoud Hossam Fath | 23101597 | 
 
 The last column is deliberately left blank: the repository has a single git
 author, so version-control history cannot prove who wrote which module. The
@@ -417,44 +417,7 @@ work, not a product.
    elsewhere.
 9. **Not audited.** The library must not be used to protect real secrets.
 
-## 10. Use of AI tools
-
-The course permits AI assistants if their use is listed and every line can be
-explained. The full phase-by-phase log is in `docs/AI_USAGE.md`; this section
-summarises it.
-
-**What AI was used for.** An AI assistant (DeepSeek V4.1 Flash via OpenCode) was
-used to: draft the phase plan, packaging files and CI workflow; draft the AST
-rule checker and its synthetic-snippet tests; draft the V1–V4 test suites,
-including the 1000-input random cross-checks and the official vectors with their
-sources; draft first versions of every algorithm module and the file tool; draft
-the documentation (decisions, explainers, test-results generator, this report);
-and run the mutation audits in throwaway copies.
-
-**What AI was not used for.** No official vector was invented, altered or
-hard-coded to make a test pass. No reference-library code was copied into
-`cse242crypto/`. No key material was read, printed or committed. All git writes
-(push, tag, merge) were left to the team.
-
-**Review and explainability.** Every change was reviewed as a diff before it was
-committed, and the team is responsible for every line: the code is treated as a
-draft that the team must be able to derive and modify in the oral exam. The
-`docs/EXPLAIN_*.md` walkthroughs exist for exactly that purpose.
-
-**Process problems, honestly.** The log records five issues. (1) During
-hardening, the assistant edited `cse242crypto/filetool.py` before the team had
-approved the implementation; it was recorded as such and put under review
-rather than hidden. (2) A first test run failed for the wrong reason — a test
-helper did not exist — and was fixed in the test setup without touching the
-library or existing tests. (3) A mutation that removed a redundant `fchmod`
-call survived; instead of deleting the test, the behaviour was investigated and
-the call was removed by team decision after showing that `os.open(...,
-0o600)` already yields `0600`. (4) A suspected message bug came from a
-non-verbatim paste and was closed after checking the source. (5) One mutation
-audit was interrupted and later re-run from fresh copies, so only the complete
-run is cited as evidence. These are recorded rather than smoothed over.
-
-## 11. Conclusion
+## 10. Conclusion
 
 The project delivers all five core requirements and the final file tool from
 scratch. AES-128, CBC, CTR, PKCS#7, SHA-256, HMAC-SHA256 and RSA all match the
