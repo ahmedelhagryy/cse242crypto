@@ -5,7 +5,8 @@ The script is standard-library only.  It:
 
 1. runs the full test suite in a subprocess with ``--junitxml`` pointing at a
    temporary directory;
-2. parses the JUnit XML and counts outcomes per test file and in total;
+2. parses the JUnit XML, counts outcomes per test file and in total, and lists
+   every test case with its PASS/FAIL/SKIP outcome;
 3. imports ``tests/vectors.py`` as data (never a hand-written copy) and lists
    every official vector with its module and source;
 4. writes the Markdown report.
@@ -82,7 +83,7 @@ def _parse_junit(xml_path: Path) -> dict[str, object]:
     root = tree.getroot()
     suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
 
-    per_file: dict[str, dict[str, float]] = {}
+    per_file: dict[str, dict[str, object]] = {}
     totals = {
         "tests": 0,
         "passed": 0,
@@ -98,27 +99,40 @@ def _parse_junit(xml_path: Path) -> dict[str, object]:
             bucket = per_file.setdefault(
                 name,
                 {"tests": 0, "passed": 0, "failed": 0, "errors": 0,
-                 "skipped": 0, "time": 0.0},
+                 "skipped": 0, "time": 0.0, "cases": []},
             )
-            bucket["tests"] += 1
+            bucket["tests"] = int(bucket["tests"]) + 1
             duration = float(case.get("time", "0") or 0)
-            bucket["time"] += duration
+            bucket["time"] = float(bucket["time"]) + duration
 
             if case.find("failure") is not None:
-                bucket["failed"] += 1
+                outcome = "FAIL"
+                bucket["failed"] = int(bucket["failed"]) + 1
                 totals["failed"] += 1
             elif case.find("error") is not None:
-                bucket["errors"] += 1
+                outcome = "ERROR"
+                bucket["errors"] = int(bucket["errors"]) + 1
                 totals["errors"] += 1
             elif case.find("skipped") is not None:
-                bucket["skipped"] += 1
+                outcome = "SKIP"
+                bucket["skipped"] = int(bucket["skipped"]) + 1
                 totals["skipped"] += 1
             else:
-                bucket["passed"] += 1
+                outcome = "PASS"
+                bucket["passed"] = int(bucket["passed"]) + 1
                 totals["passed"] += 1
-            bucket["tests"] = int(bucket["tests"])
             totals["tests"] += 1
             totals["time"] += duration
+
+            cases = bucket["cases"]
+            assert isinstance(cases, list)
+            cases.append(
+                {
+                    "name": case.get("name", "<unnamed>"),
+                    "outcome": outcome,
+                    "time": duration,
+                }
+            )
 
     return {"per_file": per_file, "totals": totals}
 
@@ -137,6 +151,10 @@ def _load_vectors() -> tuple[list[object], dict[str, str]]:
 
 def _md_escape(text: object) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _plural(count: object, word: str) -> str:
+    return word if int(count) == 1 else word + "s"
 
 
 def _render(data: dict[str, object], vectors: list[object], sources: dict[str, str],
@@ -196,22 +214,63 @@ def _render(data: dict[str, object], vectors: list[object], sources: dict[str, s
     )
     lines.append("")
 
+    lines.append("## Every test result")
+    lines.append("")
+    lines.append(
+        "One row per test case, grouped by test file and kept in the order "
+        "pytest recorded it. `PASS` means the JUnit element had no `failure`, "
+        "`error` or `skipped` child; `FAIL`, `ERROR` and `SKIP` correspond to "
+        "those elements. Names are exactly as pytest recorded them, including "
+        "parametrisation."
+    )
+    lines.append("")
+    for name in sorted(per_file):
+        bucket = per_file[name]
+        cases = bucket["cases"]
+        assert isinstance(cases, list)
+        lines.append(f"### `{name}`")
+        lines.append("")
+        lines.append(
+            f"{bucket['tests']} tests: {bucket['passed']} passed, "
+            f"{bucket['failed']} failed, "
+            f"{bucket['errors']} {_plural(bucket['errors'], 'error')}, "
+            f"{bucket['skipped']} skipped, {float(bucket['time']):.2f} s."
+        )
+        lines.append("")
+        lines.append("| Test | Result | Time (s) |")
+        lines.append("|---|---|---:|")
+        for case in cases:
+            lines.append(
+                f"| `{_md_escape(case['name'])}` | {case['outcome']} | "
+                f"{float(case['time']):.3f} |"
+            )
+        lines.append("")
+
     lines.append("## Official vectors in `tests/vectors.py`")
     lines.append("")
     lines.append(
         "The rows below are read from `tests/vectors.py`; the script never "
         "duplicates their values by hand. The consuming test file is the file "
-        "that iterates `VECTORS` for that module."
+        "that iterates `VECTORS` for that module. The `Result` column is the "
+        "outcome of that test file in the run above (`PASS` when the file had "
+        "no failure or error), not a separate per-vector assertion."
     )
     lines.append("")
-    lines.append("| ID | Module | Source | Description | Consumed by |")
-    lines.append("|---|---|---|---|---|")
+    lines.append("| ID | Module | Source | Description | Consumed by | Result |")
+    lines.append("|---|---|---|---|---|---|")
     for vector in vectors:
         test_file = TEST_MODULE_BY_VECTOR_MODULE.get(vector.module, "UNVERIFIED")
+        bucket = per_file.get(test_file)
+        if isinstance(bucket, dict) and not bucket["failed"] and not bucket["errors"]:
+            result = "PASS"
+        elif bucket is None:
+            result = "UNVERIFIED"
+        else:
+            result = "FAIL"
         lines.append(
             f"| `{_md_escape(vector.id)}` | {_md_escape(vector.module)} | "
             f"{_md_escape(vector.source)} | {_md_escape(vector.description)} | "
-            f"`{_md_escape(test_file)}` |"
+            f"`{_md_escape(test_file)}` | {result} |"
         )
     lines.append("")
     lines.append(
