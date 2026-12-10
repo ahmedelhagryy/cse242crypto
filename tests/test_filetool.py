@@ -21,6 +21,7 @@ import hashlib
 import hmac as stdlib_hmac
 import os
 import subprocess
+import stat
 import sys
 from pathlib import Path
 
@@ -327,6 +328,311 @@ def test_h1_invalid_header_rejected_before_body_read(
     )
     with pytest.raises(filetool.FileToolError, match="unsupported container version"):
         filetool.decrypt_file(bad_version, tmp_path / "bad-version.out", aes_key, mac_key)
+
+
+# ---------------------------------------------------------------------------
+# H2 — secure atomic output staging
+# ---------------------------------------------------------------------------
+
+
+def test_h2_secret_output_mode_0600_under_umask_zero(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: mode 0600 should be explicit for secrets.
+
+    This test is expected to FAIL on the current decrypted-output call because
+    decrypt_file currently calls _atomic_write with the default 0644 mode.
+    """
+
+    destination = tmp_path / "secret.bin"
+
+    real_umask = os.umask(0)
+    try:
+        filetool._atomic_write(destination, b"secret", 0o600)
+    finally:
+        os.umask(real_umask)
+
+    assert destination.stat().st_mode & 0o777 == 0o600
+
+
+def test_h2_public_output_honors_umask(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: public outputs keep umask behavior."""
+
+    destination = tmp_path / "public.bin"
+
+    real_umask = os.umask(0)
+    try:
+        filetool._atomic_write(destination, b"public", 0o644)
+    finally:
+        os.umask(real_umask)
+
+    assert destination.stat().st_mode & 0o777 == 0o644
+
+
+def test_h2_preplanted_collision_is_not_followed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED PASS: O_EXCL should make collision handling retain old bytes."""
+
+    destination = tmp_path / "collision.bin"
+    destination.write_bytes(b"old destination")
+    base = destination.name
+    predicted = tmp_path / f".{base}.tmp-{'00' * 8}"
+
+    real_token_hex = filetool.secrets.token_hex
+
+    calls = 0
+
+    def fixed_token_hex(length: int) -> str:
+        nonlocal calls
+        assert length == 8
+        calls += 1
+        if calls == 1:
+            return "00" * 8
+        return f"{calls:016x}"
+
+    monkeypatch.setattr(filetool.secrets, "token_hex", fixed_token_hex)
+
+    predicted.write_bytes(b"attacker data")
+
+    filetool._atomic_write(destination, b"new data", 0o600)
+
+    assert destination.read_bytes() == b"new data"
+    assert predicted.read_bytes() == b"attacker data"
+
+
+def test_h2_destination_symlink_target_is_not_modified(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: os.replace should replace the symlink entry."""
+
+    target = tmp_path / "target.bin"
+    target.write_bytes(b"target remains")
+    symlink = tmp_path / "output.bin"
+    symlink.symlink_to(target)
+
+    filetool._atomic_write(symlink, b"replacement", 0o644)
+
+    assert symlink.is_file()
+    assert not symlink.is_symlink()
+    assert symlink.read_bytes() == b"replacement"
+    assert target.read_bytes() == b"target remains"
+
+
+def test_h2_destination_directory_creates_no_temp(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: replace of a directory should fail cleanly."""
+
+    destination = tmp_path / "output-dir"
+    destination.mkdir()
+
+    with pytest.raises(filetool.FileToolError):
+        filetool._atomic_write(destination, b"data", 0o644)
+
+    assert destination.is_dir()
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("failure", ["write", "fsync", "replace"])
+def test_h2_write_failure_preserves_destination_and_removes_temp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """EXPECTED FAIL for write/fsync/replace gaps if monkeypatched real attribute."""
+
+    destination = tmp_path / "existing.bin"
+    destination.write_bytes(b"previous")
+
+    if failure == "write":
+        real_fdopen = filetool.os.fdopen
+
+        class FailingHandle:
+            def __enter__(self) -> "FailingHandle":
+                return self
+
+            def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+                return None
+
+            def write(self, data: bytes) -> int:
+                raise OSError("injected write failure")
+
+            def flush(self) -> None:
+                return None
+
+            def fileno(self) -> int:
+                raise AssertionError("fileno should not be reached")
+
+        def failing_fdopen(*args: object, **kwargs: object) -> FailingHandle:
+            return FailingHandle()
+
+        monkeypatch.setattr(filetool.os, "fdopen", failing_fdopen)
+    elif failure == "fsync":
+        real_fsync = filetool.os.fsync
+
+        def failing_fsync(fd: int) -> None:
+            raise OSError("injected fsync failure")
+
+        monkeypatch.setattr(filetool.os, "fsync", failing_fsync)
+    else:
+        real_replace = filetool.os.replace
+
+        def failing_replace(source: str, target: str) -> None:
+            raise OSError("injected replace failure")
+
+        monkeypatch.setattr(filetool.os, "replace", failing_replace)
+
+    with pytest.raises(filetool.FileToolError):
+        filetool._atomic_write(destination, b"new data", 0o644)
+
+    assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_h2_file_and_directory_fsync_after_rename(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED FAIL: current code fsyncs file but not parent directory."""
+
+    destination = tmp_path / "fsync.bin"
+    real_fsync = filetool.os.fsync
+    calls: list[tuple[str, int]] = []
+
+    def recording_fsync(fd: int) -> None:
+        calls.append(("fsync", fd))
+        real_fsync(fd)
+
+    monkeypatch.setattr(filetool.os, "fsync", recording_fsync)
+
+    filetool._atomic_write(destination, b"durable", 0o644)
+
+    assert destination.read_bytes() == b"durable"
+    assert len(calls) >= 2
+
+
+def test_h2_decrypt_output_is_mode_0600_under_umask_zero(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+) -> None:
+    """EXPECTED FAIL: decrypt currently uses _atomic_write's 0644 default."""
+
+    aes_key, mac_key, _, _ = session_keys
+    source = tmp_path / "plain.bin"
+    source.write_bytes(b"mode zero")
+    container = tmp_path / "plain.enc"
+    output = tmp_path / "plain.out"
+    filetool.encrypt_file(source, container, aes_key, mac_key)
+
+    previous_umask = os.umask(0)
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+    finally:
+        os.umask(previous_umask)
+
+    assert output.read_bytes() == b"mode zero"
+    assert stat.S_IMODE(os.stat(output).st_mode) == 0o600
+
+
+def test_h2_decrypt_output_is_mode_0600_under_umask_077(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+) -> None:
+    """EXPECTED PASS: the default 0644 is masked to 0600 by umask 077."""
+
+    aes_key, mac_key, _, _ = session_keys
+    source = tmp_path / "plain.bin"
+    source.write_bytes(b"mode restrictive")
+    container = tmp_path / "plain.enc"
+    output = tmp_path / "plain.out"
+    filetool.encrypt_file(source, container, aes_key, mac_key)
+
+    previous_umask = os.umask(0o077)
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+    finally:
+        os.umask(previous_umask)
+
+    assert output.read_bytes() == b"mode restrictive"
+    assert stat.S_IMODE(os.stat(output).st_mode) == 0o600
+
+
+def test_h2_cli_decrypt_output_is_mode_0600_under_umask_zero(
+    tmp_path: Path,
+    key_dir: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """EXPECTED FAIL: CLI decrypt delegates to decrypt_file's default mode."""
+
+    aes_key, mac_key, _, _ = session_keys
+    source = tmp_path / "plain.bin"
+    source.write_bytes(b"cli mode zero")
+    container = tmp_path / "plain.enc"
+    output = tmp_path / "plain.out"
+    filetool.encrypt_file(source, container, aes_key, mac_key)
+
+    previous_umask = os.umask(0)
+    try:
+        result = filetool.main(
+            ["decrypt", str(container), "--keys", str(key_dir), "-o", str(output)]
+        )
+    finally:
+        os.umask(previous_umask)
+    capsys.readouterr()
+
+    assert result == 0
+    assert output.read_bytes() == b"cli mode zero"
+    assert stat.S_IMODE(os.stat(output).st_mode) == 0o600
+
+
+def test_h2_directory_fsync_failure_does_not_fail_or_corrupt_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED FAIL: directory fsync OSError currently becomes FileToolError."""
+
+    destination = tmp_path / "fsync-dir-error.bin"
+    real_fsync = filetool.os.fsync
+
+    def fail_directory_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("injected directory fsync failure")
+        real_fsync(fd)
+
+    monkeypatch.setattr(filetool.os, "fsync", fail_directory_fsync)
+
+    filetool._atomic_write(destination, b"new bytes", 0o644)
+
+    assert destination.read_bytes() == b"new bytes"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_h2_directory_open_failure_does_not_fail_or_corrupt_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED FAIL: directory open OSError currently becomes FileToolError."""
+
+    destination = tmp_path / "directory-open-error.bin"
+    real_open = filetool.os.open
+    parent = os.fspath(tmp_path)
+
+    def fail_directory_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        if os.fspath(path) == parent:
+            raise OSError("injected directory open failure")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(filetool.os, "open", fail_directory_open)
+
+    filetool._atomic_write(destination, b"new bytes", 0o644)
+
+    assert destination.read_bytes() == b"new bytes"
+    assert list(tmp_path.iterdir()) == [destination]
 
 
 # ---------------------------------------------------------------------------

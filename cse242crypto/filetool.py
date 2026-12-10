@@ -176,6 +176,26 @@ def _check_output_path(
     return raw
 
 
+def _fsync_parent_directory(directory: str) -> None:
+    """Best-effort fsync of the directory entry after an atomic rename."""
+
+    dir_fd: int | None = None
+    try:
+        dir_fd = os.open(
+            directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        )
+        os.fsync(dir_fd)
+    except OSError:
+        # Data is already fsynced and renamed; this only affects durability after a crash.
+        pass
+    finally:
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+
 def _atomic_write(path: object, data: bytes, mode: int = 0o644) -> str:
     """Write *data* to *path* atomically (temp file in the same directory).
 
@@ -228,6 +248,7 @@ def _atomic_write(path: object, data: bytes, mode: int = 0o644) -> str:
                 os.unlink(temporary)
             except OSError:
                 pass
+    _fsync_parent_directory(directory)
     return raw
 
 
@@ -554,7 +575,7 @@ def decrypt_file(
             f"decryption failed (wrong AES key or corrupted container): {exc}"
         ) from None
 
-    _atomic_write(output_path, plaintext)
+    _atomic_write(output_path, plaintext, 0o600)
 
 
 # ---------------------------------------------------------------------------
