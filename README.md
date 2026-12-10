@@ -84,13 +84,24 @@ use the GitHub Actions run for the commit under test.
 ```bash
 python bench/bench.py
 python bench/bench.py --csv /tmp/cse242-bench.csv
+python bench/bench.py --csv docs/benchmark.csv --charts docs
+python bench/bench.py --quick          # 1 KiB smoke test, a few seconds
 ```
 
-The script uses only the standard library and the public project API. It
-reports SHA-256, HMAC-SHA256, AES-CBC encryption/decryption, RSA key
-generation/signing/verification and file-tool timings for 1 KiB, 64 KiB and
-256 KiB inputs, with the environment, repetition count and warm-up policy.
-Measured results are in [docs/REPORT.md](docs/REPORT.md).
+The script measures the project API and, on the same inputs, the reference
+implementations (`hashlib`, the standard-library `hmac`, pycryptodome AES and
+RSA, and the built-in `pow` for modular exponentiation), so the comparison is
+measured rather than asserted. It reports SHA-256, HMAC-SHA256, AES-CBC
+encryption/decryption, RSA key generation/signing/verification, modular
+exponentiation and file-tool timings for 1 KiB, 64 KiB and 256 KiB inputs, with
+the environment, repetition count and warm-up policy.
+
+`--csv PATH` writes one row per measurement (with an `implementation` column);
+`--charts DIR` writes `benchmark_throughput.png` and `benchmark_rsa.png` when
+matplotlib is available, and skips them with a message otherwise. The committed
+results are `docs/benchmark.csv`, `docs/benchmark_throughput.png`,
+`docs/benchmark_rsa.png` and the summary tables in
+[docs/REPORT.md](docs/REPORT.md).
 
 ## File tool usage
 

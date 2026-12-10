@@ -272,43 +272,67 @@ specification's names, parameter order, defaults and return types.
 ## 7. Performance
 
 The benchmark is reproducible with `python bench/bench.py` (`--csv PATH` writes
-the same numbers). Method: `time.perf_counter` around complete public-API
-calls, one untimed 1 KiB warm-up per operation, three repetitions per data size,
-three per RSA key generation and 20 per signature operation. Throughput is
-plaintext MiB/s. The same script times the reference libraries (`hashlib`,
-`hmac`, pycryptodome AES, pycryptodome RSA, built-in `pow`) on the same data so
-the comparison is measured, not asserted.
+the same numbers, `--charts DIR` writes the PNG charts). Method:
+`time.perf_counter` around complete public-API calls, one untimed 1 KiB warm-up
+per operation, three repetitions per data size, three per RSA key generation,
+20 per signature operation and five per modular exponentiation. Throughput is
+plaintext MiB/s. The same script times the reference libraries (`hashlib`, the
+standard-library `hmac`, pycryptodome AES and RSA, built-in `pow`) on the same
+data, so the comparison below is measured, not asserted. The raw rows are in
+`docs/benchmark.csv`.
 
 Environment: CPython 3.14.10, Linux 7.2.15 (x86-64), Intel Core i5-10300H at
-2.50 GHz, 8 logical CPUs. One full run took 101.7 s.
+2.50 GHz, 8 logical CPUs. One full run took 96.3 s.
 
-| Operation | Input | Mean (s) | Throughput (MiB/s) |
+**Table 1 — 256 KiB of data (mean of 3 runs).**
+
+| Operation | Ours (MiB/s) | Reference (MiB/s) | Ratio |
 |---|---:|---:|---:|
-| SHA-256 | 1 KiB | 0.0029 | 0.342 |
-| SHA-256 | 64 KiB | 0.1735 | 0.360 |
-| SHA-256 | 256 KiB | 0.6848 | 0.365 |
-| HMAC-SHA256 | 256 KiB | 0.6771 | 0.369 |
-| AES-128-CBC encrypt | 256 KiB | 3.1755 | 0.079 |
-| AES-128-CBC decrypt | 256 KiB | 7.0175 | 0.036 |
-| File tool encrypt | 256 KiB | 3.7851 | 0.066 |
-| File tool decrypt | 256 KiB | 7.7932 | 0.032 |
-| RSA-2048 key generation | 3 runs | 0.767 | — |
-| RSA-2048 sign | 1152-byte message, 20 runs | 0.0119 | — |
-| RSA-2048 verify | 1152-byte message, 20 runs | 0.0033 | — |
+| SHA-256 | 0.379 | 505.100 (`hashlib`) | ≈1330× |
+| HMAC-SHA256 | 0.380 | 533.311 (stdlib `hmac`) | ≈1400× |
+| AES-128-CBC encrypt | 0.086 | 726.004 (pycryptodome) | ≈8400× |
+| AES-128-CBC decrypt | 0.039 | 514.902 (pycryptodome) | ≈13200× |
 
-Observations: decryption is about twice as slow as encryption because
+**Table 2 — RSA-2048 (mean; 3 key generations, 20 sign/verify runs).**
+
+| Operation | Ours | pycryptodome | Ratio |
+|---|---:|---:|---:|
+| Key generation | 0.619 s | 0.467 s | ≈1.3× |
+| Sign (1152-byte message) | 11.04 ms | 1.09 ms | ≈10× |
+| Verify (1152-byte message) | 3.01 ms | 0.087 ms | ≈35× |
+
+**Table 3 — modular exponentiation (2048-bit base and exponent, 5 runs).**
+
+| Operation | Ours `modexp` | Built-in `pow` | Ratio |
+|---|---:|---:|---:|
+| `base^exp mod m` | 16.70 ms | 16.56 ms | ≈1.01× |
+
+**Table 4 — file tool (256 KiB, mean of 3 runs).**
+
+| Operation | Throughput (MiB/s) |
+|---|---:|
+| Encrypt | 0.071 |
+| Decrypt | 0.035 |
+
+![Throughput at 256 KiB, ours versus the reference libraries](benchmark_throughput.png)
+
+![RSA-2048 and modular exponentiation wall time, ours versus the reference libraries](benchmark_rsa.png)
+
+Observations. Decryption is about twice as slow as encryption because
 `InvMixColumns` and the inverse S-box cost more than the forward operations in
-pure Python. SHA-256 and HMAC both reach about 0.37 MiB/s. RSA key generation
-varies with how many candidate primes Miller–Rabin rejects, which is why the
-median (0.52 s) is well below the mean (0.77 s). The file tool is slightly
-slower than direct CBC because it also computes the HMAC, draws the IV and
-performs atomic writes with `fsync`. A 1 MiB row is omitted deliberately: one
-CBC encryption of 1 MiB takes about 13 s and one decryption about 28 s, so the
-full matrix would take many minutes; the 1 MiB round trip is covered by a slow
-test. For context, the reference libraries run the same algorithms in C (often
-with hardware acceleration), so they are orders of magnitude faster; that
-difference is the expected cost of implementing every round in Python and no
-algorithm was specialised to improve the numbers.
+pure Python. SHA-256 and HMAC both reach about 0.38 MiB/s. RSA key generation is
+only 1.3× slower than pycryptodome's C generator, because prime search is
+dominated by the number of Miller–Rabin rounds rather than by arithmetic
+throughput; signing is about 10× and verification about 35× slower, and
+modular exponentiation is within 1 % of the built-in `pow`, because both spend
+their time in the same C big-integer multiplications and the Python loop adds
+little at 2048 bits. The file tool is slightly slower than direct CBC because
+it also computes the HMAC, draws the IV and performs atomic writes with `fsync`.
+A 1 MiB row is omitted deliberately: one CBC encryption of 1 MiB takes about
+13 s and one decryption about 28 s, so the full matrix would take many minutes;
+the 1 MiB round trip is covered by a slow test. The large factors in Table 1 are
+the expected cost of executing every round in Python instead of C with hardware
+acceleration; no algorithm was specialised to improve the numbers.
 
 ## 8. Security discussion
 
