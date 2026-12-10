@@ -479,3 +479,116 @@ is covered instead, why decryption is about twice as slow as encryption, why
 RSA key-generation time varies, why the file tool is slightly slower than raw
 CBC, and why the report explicitly says the library is not audited and not
 production-grade.
+
+## Post-P7 hardening — H1 and H2 (2026-12-10)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+This work continues on the `hardening` branch after `phase-7`. The course
+deliverable (`main` at `563c0c5`) and the `phase-7` tag were not moved. H1 and
+H2 change only `cse242crypto/filetool.py` and `tests/test_filetool.py`; no
+algorithm module and no official vector changed. H3/H4/H5 were deliberately
+not attempted (no authoritative specification for H5).
+
+### H1 — decrypt from one authenticated snapshot (commit `c00bd4e`)
+
+**What the AI was used for**
+
+- Writing the H1 tests and changing `decrypt_file` to open the container once,
+  use `os.fstat` on that descriptor, read one in-memory `snapshot`, and run the
+  HMAC and the CBC decryption over the same bytes.
+- Removing the previous second `open`/`seek`/`read` of the ciphertext, so the
+  authenticated bytes and the decrypted bytes cannot come from different reads.
+
+**What the AI was not used for**
+
+- No change to the container format, the key files, the CLI or any public
+  signature.
+- No test was weakened to make H1 pass; the official vectors were untouched.
+
+**Verification performed**
+
+- `git show c00bd4e` confirms the commit touches exactly
+  `cse242crypto/filetool.py` and `tests/test_filetool.py`.
+- The committed hardening archive was recorded green on the full suite; in the
+  current worktree the full suite is **613 passed** and the rules file is
+  **132 passed** (this session).
+- The H1 diff was reviewed before it was accepted: the size, magic, version and
+  regular-file checks now all run on the open descriptor, and the tag is still
+  compared with `secrets.compare_digest` before decryption.
+
+**Honest notes**
+
+- The H1 test-first red run is not separately recorded in
+  `PLAN_PROGRESS.md`; what is recorded is the commit content and the green
+  archive, not a saved failing log.
+
+### H2 — 0600 decrypted output and durable rename (commit `bf676b2`)
+
+**What the AI was used for**
+
+- Writing the H2 tests first (output modes under umask `000` and `077`,
+  directory-fsync and directory-open fault injection, temp-file collision,
+  write-failure preservation, CLI mode) and only then changing the library.
+- Adding `_fsync_parent_directory` and the `0o600` mode to decrypted output.
+- Running the mutation matrix in throwaway `/tmp` copies and drafting the
+  decision entries.
+
+**What the AI was not used for**
+
+- No algorithm, vector, CI, `pyproject.toml` or rule-checker change.
+- No push, tag, merge or rebase; all git writes were left to the human.
+- No key material was read, printed or committed.
+
+**Verification performed**
+
+- Tests first, then implementation. The current H2 subset is **14 passed**, the
+  rules file is **132 passed**, and the full suite is **613 passed** (all run
+  this session).
+- The mutation matrix was run per mutation in a fresh `/tmp` copy with the import
+  path verified under `/tmp`: removing `0o600`, moving the directory fsync
+  inside the write `try`, removing `O_EXCL`, removing the file fsync, deleting
+  the directory fsync call, and replacing the random temp name were all caught.
+  No survivor remained in the final audit.
+- The human reviewed each diff, including the decision to delete the redundant
+  `fchmod` block.
+
+**What went wrong (and what was done about it)**
+
+1. **An unapproved code edit.** During Phase C the assistant changed
+   `cse242crypto/filetool.py` before the user had approved implementation. It
+   was recorded as such in `PLAN_PROGRESS.md`, put under review, and not
+   amplified with further code edits.
+2. **A test failed for the wrong reason.** The first H2 test run failed with
+   `NameError: name '_write_bytes' is not defined` in three decrypt-mode tests,
+   because the test setup called a helper that did not exist. The assistant
+   stopped, the three calls were corrected to `Path.write_bytes` without
+   touching the library or any existing test, and the run was repeated. Only
+   then did the failures show the intended behaviour: actual `0644` versus
+   expected `0600`, plus the injected directory failures.
+3. **A test that passed when it was expected to fail.** Removing the `fchmod`
+   call left the mode tests green. Instead of deleting the test or hiding the
+   result, the assistant investigated and found `os.open(..., 0o600)` already
+   yields `0600` under any umask that only clears bits. The `fchmod` requirement
+   was therefore redundant and was removed by user decision, with no new test.
+4. **A wrongly suspected message bug from a non-verbatim paste.** A note claimed
+   `_require_input_file` printed the label instead of the path. Checking
+   `filetool.py` with `nl -ba` showed the message interpolates `{raw}` (the
+   path). The earlier paste had shown `{what}` and was not verbatim. The item
+   was closed with no code or documentation change, and the correction was
+   appended to `PLAN_PROGRESS.md`.
+5. **A session interruption inside the mutation audit.** The first audit stopped
+   after the `fchmod` mutation (the next mutation was explicitly not run). The
+   full matrix was later re-run from fresh `/tmp` copies, which is why the
+   final audit, not the interrupted one, is the recorded evidence.
+
+**Team follow-up**
+
+Each member must be able to explain: why authentication and decryption must use
+one snapshot and why `fstat` on the open descriptor replaces a pre-open
+`getsize`; why buffering the whole container is the documented memory limit;
+why decrypted plaintext is `0600` while container, signature and public key
+still honor the umask; why a directory fsync belongs after the rename and
+outside the write error handler; why a failed directory fsync affects only
+post-crash durability; why `fchmod` was redundant; and why `O_EXCL` with a
+random temp name matters.

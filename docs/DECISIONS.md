@@ -958,6 +958,72 @@ writes `FILE.enc` and `FILE.sig`; only the interactive mode (no command) uses
 key directory, and `FILE.enc`/`FILE.sig` keep outputs next to the input. The
 P6 section and README describe the real behaviour.
 
+## Phase B — Post-P7 hardening decisions (H1, H2)
+
+These two patches were made on the `hardening` branch after the `phase-7`
+deliverable. Each touches only `cse242crypto/filetool.py` and its tests; no
+algorithm module and no official test vector changed. `main` and the `phase-7`
+tag remain at commit `563c0c5`.
+
+### H1 — decrypt from one authenticated snapshot (commit `c00bd4e`)
+
+`decrypt_file` now opens the container once and calls `os.fstat` on that open
+file descriptor for the regular-file check and the size, instead of calling
+`os.path.getsize` before opening. It reads the header and the remaining bytes
+into one in-memory `snapshot`, verifies that `len(snapshot) == size`, and
+derives `header`, `ciphertext` and `stored_tag` from that same buffer. The HMAC
+is computed over the snapshot and compared with `secrets.compare_digest`; only
+after a successful comparison is the same snapshot decrypted and written.
+
+Why: the previous code sized the file with `os.path.getsize`, hashed it through
+one file handle, and then reopened the file to re-read the ciphertext through a
+second handle. The bytes that were authenticated and the bytes that were
+decrypted therefore came from two separate reads, so a file changed between
+the reads could be authenticated as one container and decrypted as another. A
+single `fstat` plus one read binds authentication and decryption to the same
+bytes.
+
+Memory limit: the complete container is buffered, so decryption needs memory
+up to the container size (`decrypt_file`'s docstring states this), and CBC adds
+its own working buffers on top. There is no streaming CBC path; this is the
+documented limit.
+
+### H2 — 0600 decrypted output and best-effort directory fsync (commit `bf676b2`)
+
+- **Decrypted plaintext is written with mode `0o600`.** This is an intentional
+  behaviour change from the previous `0o644`: decrypted plaintext is sensitive
+  and should not be group- or world-readable by default. The call site is
+  `_atomic_write(output_path, plaintext, 0o600)`.
+- **The container, signatures and `rsa_public.key` still honor the umask.**
+  They use `_atomic_write`'s default `0o644`, which `os.open(..., mode)` filters
+  through the process umask. Only `aes.key`, `mac.key`, `rsa_private.key` and
+  now decrypted plaintext are forced to `0o600`.
+- **The post-rename parent-directory fsync is best-effort and sits outside the
+  write error handler.** After the temporary file is fsynced and
+  `os.replace`-d over the destination, `_atomic_write` calls
+  `_fsync_parent_directory(directory)`. That helper opens the directory, calls
+  `os.fsync` and swallows `OSError`. The call is placed after the
+  `try/except/finally` write block rather than inside an `except` handler, so a
+  directory-fsync failure cannot turn a completed write into an error. The data
+  is already written and renamed; only durability of the directory entry after
+  a crash is affected. Two tests inject directory-open and directory-fsync
+  failures and assert that the write still succeeds and the destination is
+  intact.
+- **An explicit `fchmod` on the temporary file was considered and rejected as
+  redundant.** `os.open(candidate, ..., mode)` already creates the file with
+  `mode & ~umask`, and a umask can only clear bits, so passing `0o600` yields
+  `0o600` under any umask. The tests confirm `0600` for the secret outputs under
+  umask `000` and `077`. No `fchmod` call exists in the committed code.
+
+### Report location
+
+The full report is `docs/REPORT.md`, a single Markdown document with 19
+sections, rather than a `report/` directory of section files. The AGENTS.md
+layout proposed `report/`; a single file keeps cross-references, word count and
+conversion to Word/PDF simple, and keeps all documentation under `docs/`. No
+`report/` directory is created, and the README layout section reflects this.
+This restates and confirms the P7 decision above.
+
 ## Planned decisions carried from the approved plan
 
 These are recorded now so later phases do not silently re-litigate them.

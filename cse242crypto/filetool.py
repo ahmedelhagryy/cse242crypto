@@ -176,6 +176,26 @@ def _check_output_path(
     return raw
 
 
+def _fsync_parent_directory(directory: str) -> None:
+    """Best-effort fsync of the directory entry after an atomic rename."""
+
+    dir_fd: int | None = None
+    try:
+        dir_fd = os.open(
+            directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        )
+        os.fsync(dir_fd)
+    except OSError:
+        # Data is already fsynced and renamed; this only affects durability after a crash.
+        pass
+    finally:
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+
 def _atomic_write(path: object, data: bytes, mode: int = 0o644) -> str:
     """Write *data* to *path* atomically (temp file in the same directory).
 
@@ -228,6 +248,7 @@ def _atomic_write(path: object, data: bytes, mode: int = 0o644) -> str:
                 os.unlink(temporary)
             except OSError:
                 pass
+    _fsync_parent_directory(directory)
     return raw
 
 
@@ -483,24 +504,34 @@ def decrypt_file(
     aes_key: bytes,
     mac_key: bytes,
 ) -> None:
-    """Verify and decrypt a CSE2 container.
+    """Verify and decrypt a CSE2 container from one immutable in-memory snapshot.
 
-    The HMAC is checked over the whole file (minus the tag) before any
-    ciphertext is decrypted or any output file is created.
+    The complete container is buffered once because CBC and the HMAC must bind
+    to exactly the same bytes.  This intentionally requires memory up to the
+    container size.
     """
 
     aes_bytes, mac_bytes = _check_container_keys(aes_key, mac_key)
     raw = _require_input_file(input_path, "container")
-    size = os.path.getsize(raw)
-    if size < MIN_CONTAINER_LEN:
-        raise FileToolError(
-            f"container is too short ({size} bytes; "
-            f"need at least {MIN_CONTAINER_LEN})"
-        )
 
     try:
         with open(raw, "rb") as handle:
+            stat_result = os.fstat(handle.fileno())
+            if stat_result.st_mode & 0o170000 != 0o100000:
+                raise FileToolError("container is not a regular file")
+            size = stat_result.st_size
+            if size < MIN_CONTAINER_LEN:
+                raise FileToolError(
+                    f"container is too short ({size} bytes; "
+                    f"need at least {MIN_CONTAINER_LEN})"
+                )
+
             header = handle.read(HEADER_LEN)
+            if len(header) != HEADER_LEN:
+                raise FileToolError(
+                    f"container is too short ({len(header)} bytes; "
+                    f"need at least {MIN_CONTAINER_LEN})"
+                )
             if header[: len(MAGIC)] != MAGIC:
                 raise FileToolError("not a CSE2 container (bad magic)")
             version = header[len(MAGIC)]
@@ -511,38 +542,31 @@ def decrypt_file(
                 )
             iv = header[len(MAGIC) + 1 :]
 
-            authenticator = mac.HMAC(mac_bytes)
-            handle.seek(0)
-            remaining = size - TAG_LEN
-            while remaining:
-                chunk = handle.read(min(CHUNK_SIZE, remaining))
-                if not chunk:
-                    raise FileToolError(
-                        "unexpected end of container while reading MAC input"
-                    )
-                authenticator.update(chunk)
-                remaining -= len(chunk)
-            stored_tag = handle.read(TAG_LEN)
+            remainder = handle.read(size - HEADER_LEN)
+            if len(remainder) != size - HEADER_LEN:
+                raise FileToolError("unexpected end of container while reading snapshot")
+
+            snapshot = header + remainder
     except PermissionError:
         raise FileToolError(f"permission denied reading {raw}") from None
     except OSError as exc:
         raise FileToolError(f"cannot read {raw}: {exc.strerror or exc}") from None
 
+    if len(snapshot) != size:
+        raise FileToolError("unexpected end of container while reading snapshot")
+
+    ciphertext = snapshot[HEADER_LEN:-TAG_LEN]
+    stored_tag = snapshot[-TAG_LEN:]
     if len(stored_tag) != TAG_LEN:
         raise FileToolError("container is missing its authentication tag")
+
+    authenticator = mac.HMAC(mac_bytes)
+    authenticator.update(header)
+    authenticator.update(ciphertext)
     if not secrets.compare_digest(authenticator.digest(), stored_tag):
         raise FileToolError(
             "authentication failed: wrong MAC key or corrupted container"
         )
-
-    try:
-        with open(raw, "rb") as handle:
-            handle.seek(HEADER_LEN)
-            ciphertext = handle.read(size - HEADER_LEN - TAG_LEN)
-    except PermissionError:
-        raise FileToolError(f"permission denied reading {raw}") from None
-    except OSError as exc:
-        raise FileToolError(f"cannot read {raw}: {exc.strerror or exc}") from None
 
     try:
         plaintext = modes.cbc_decrypt(aes_bytes, iv, ciphertext)
@@ -551,7 +575,7 @@ def decrypt_file(
             f"decryption failed (wrong AES key or corrupted container): {exc}"
         ) from None
 
-    _atomic_write(output_path, plaintext)
+    _atomic_write(output_path, plaintext, 0o600)
 
 
 # ---------------------------------------------------------------------------

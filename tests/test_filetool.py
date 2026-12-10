@@ -21,6 +21,7 @@ import hashlib
 import hmac as stdlib_hmac
 import os
 import subprocess
+import stat
 import sys
 from pathlib import Path
 
@@ -96,6 +97,542 @@ def session_keys(
     key_dir: Path,
 ) -> tuple[bytes, bytes, object, object]:
     return filetool.load_keys_dir(key_dir)
+
+
+# ---------------------------------------------------------------------------
+# H1 — immutable decrypt snapshot
+# ---------------------------------------------------------------------------
+
+
+def _h1_container_pair(
+    aes_key: bytes,
+    mac_key: bytes,
+    plaintext_a: bytes,
+    plaintext_b: bytes,
+) -> tuple[bytes, bytes]:
+    """Build container A and container B with A's IV and valid PB ciphertext."""
+
+    blob_a = _h1_build_container(aes_key, mac_key, plaintext_a)
+    iv_a = blob_a[len(filetool.MAGIC) + 1 : filetool.HEADER_LEN]
+    ciphertext_b = filetool.modes.cbc_encrypt(aes_key, iv_a, plaintext_b)
+    blob_b = blob_a[:filetool.HEADER_LEN] + ciphertext_b + (b"\x00" * filetool.TAG_LEN)
+    return blob_a, blob_b
+
+
+def _h1_build_container(aes_key: bytes, mac_key: bytes, plaintext: bytes) -> bytes:
+    iv = b"H1-SNAPSHOT-TEST"
+    if len(iv) != filetool.IV_LEN:
+        raise AssertionError("invalid test IV length")
+    ciphertext = filetool.modes.cbc_encrypt(aes_key, iv, plaintext)
+    header = filetool.MAGIC + bytes([filetool.VERSION]) + iv
+    authenticator = filetool.mac.HMAC(mac_key)
+    authenticator.update(header)
+    authenticator.update(ciphertext)
+    return header + ciphertext + authenticator.digest()
+
+
+def _h1_install_after_auth_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    mutation,
+) -> None:
+    real_compare_digest = filetool.secrets.compare_digest
+    fired = False
+
+    def compare_digest(left: bytes, right: bytes) -> bool:
+        nonlocal fired
+        result = real_compare_digest(left, right)
+        if result and not fired:
+            fired = True
+            mutation()
+        return result
+
+    monkeypatch.setattr(filetool.secrets, "compare_digest", compare_digest)
+
+
+def _h1_extra_files(directory: Path, allowed: set[Path]) -> list[Path]:
+    return [path for path in directory.iterdir() if path not in allowed]
+
+
+def test_h1_path_replacement_after_auth(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    plaintext_a = b"snapshot plaintext AAA"
+    plaintext_b = b"attacker plaintext BBB"
+    blob_a, blob_b = _h1_container_pair(aes_key, mac_key, plaintext_a, plaintext_b)
+
+    container = tmp_path / "container.enc"
+    replacement = tmp_path / "replacement.enc"
+    output = tmp_path / "output.bin"
+    container.write_bytes(blob_a)
+    replacement.write_bytes(blob_b)
+
+    real_compare_digest = filetool.secrets.compare_digest
+    fired = 0
+
+    def replace_after_auth(left: bytes, right: bytes) -> bool:
+        nonlocal fired
+        result = real_compare_digest(left, right)
+        if result and fired == 0:
+            fired += 1
+            before_stat = os.stat(container)
+            os.replace(replacement, container)
+            after_stat = os.stat(container)
+            assert after_stat.st_ino != before_stat.st_ino
+            assert container.read_bytes() == blob_b
+        return result
+
+    monkeypatch.setattr(filetool.secrets, "compare_digest", replace_after_auth)
+
+    before_stat = os.stat(container)
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+        decrypted = output.read_bytes()
+    except filetool.FileToolError:
+        decrypted = None
+
+    after_stat = os.stat(container)
+    path_bytes = container.read_bytes()
+    assert fired == 1
+    assert before_stat.st_ino != after_stat.st_ino
+    assert path_bytes == blob_b
+    assert decrypted != plaintext_b
+    assert decrypted in (plaintext_a, None)
+
+    assert _h1_extra_files(tmp_path, {container, output, replacement}) == []
+
+
+def test_h1_in_place_mutation_after_auth(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    plaintext_a = b"in-place snapshot plaintext A"
+    plaintext_b = b"in-place attacker plaintext B"
+    blob_a, blob_b = _h1_container_pair(aes_key, mac_key, plaintext_a, plaintext_b)
+
+    container = tmp_path / "container.enc"
+    output = tmp_path / "output.bin"
+    container.write_bytes(blob_a)
+
+    ciphertext_b = blob_b[filetool.HEADER_LEN : -filetool.TAG_LEN]
+
+    def mutate() -> None:
+        with open(container, "r+b") as handle:
+            handle.seek(filetool.HEADER_LEN)
+            handle.write(ciphertext_b)
+
+    _h1_install_after_auth_mutation(monkeypatch, mutate)
+
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+        assert output.read_bytes() == plaintext_a
+    except filetool.FileToolError:
+        pass
+
+    assert _h1_extra_files(tmp_path, {container, output}) == []
+
+
+def test_h1_symlink_retarget_after_auth(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    plaintext_a = b"symlink snapshot plaintext A"
+    plaintext_b = b"symlink attacker plaintext B"
+    blob_a, blob_b = _h1_container_pair(aes_key, mac_key, plaintext_a, plaintext_b)
+
+    container_a = tmp_path / "container-a.enc"
+    container_b = tmp_path / "container-b.enc"
+    symlink = tmp_path / "container.enc"
+    output = tmp_path / "output.bin"
+    container_a.write_bytes(blob_a)
+    container_b.write_bytes(blob_b)
+    symlink.symlink_to(container_a)
+
+    def retarget() -> None:
+        symlink.unlink()
+        symlink.symlink_to(container_b)
+
+    _h1_install_after_auth_mutation(monkeypatch, retarget)
+
+    try:
+        filetool.decrypt_file(symlink, output, aes_key, mac_key)
+        assert output.read_bytes() == plaintext_a
+    except filetool.FileToolError:
+        pass
+
+    assert _h1_extra_files(
+        tmp_path, {container_a, container_b, symlink, output}
+    ) == []
+
+
+def test_h1_auth_failure_preserves_existing_output(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+    wrong_mac_key = bytes((mac_byte ^ 0xFF) for mac_byte in mac_key)
+    plaintext = b"authenticated data"
+    container = tmp_path / "container.enc"
+    output = tmp_path / "output.bin"
+    sentinel = b"preserve this existing output"
+
+    iv = b"H1-FAIL-AUTH-!"
+    if len(iv) != filetool.IV_LEN:
+        iv = bytes(range(filetool.IV_LEN))
+    ciphertext = filetool.modes.cbc_encrypt(aes_key, iv, plaintext)
+    header = filetool.MAGIC + bytes([filetool.VERSION]) + iv
+    authenticator = filetool.mac.HMAC(mac_key)
+    authenticator.update(header)
+    authenticator.update(ciphertext)
+    container.write_bytes(header + ciphertext + authenticator.digest())
+    output.write_bytes(sentinel)
+
+    with pytest.raises(filetool.FileToolError, match="authentication failed"):
+        filetool.decrypt_file(container, output, aes_key, wrong_mac_key)
+
+    assert output.read_bytes() == sentinel
+    assert set(tmp_path.iterdir()) == {container, output}
+
+
+def test_h1_invalid_header_rejected_before_body_read(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    aes_key, mac_key, _, _ = session_keys
+
+    class ForbiddenHMAC:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("HMAC was constructed for an invalid header")
+
+    monkeypatch.setattr(filetool.mac, "HMAC", ForbiddenHMAC)
+
+    bad_magic = tmp_path / "bad-magic.enc"
+    bad_magic.write_bytes(
+        b"XXXX" + bytes([filetool.VERSION]) + (b"\x00" * 16)
+        + (b"\x00" * 32) + (b"\x00" * filetool.TAG_LEN)
+    )
+    with pytest.raises(filetool.FileToolError, match="bad magic"):
+        filetool.decrypt_file(bad_magic, tmp_path / "bad-magic.out", aes_key, mac_key)
+
+    bad_version = tmp_path / "bad-version.enc"
+    bad_version.write_bytes(
+        filetool.MAGIC + b"\xFF" + (b"\x00" * 16)
+        + (b"\x00" * 32) + (b"\x00" * filetool.TAG_LEN)
+    )
+    with pytest.raises(filetool.FileToolError, match="unsupported container version"):
+        filetool.decrypt_file(bad_version, tmp_path / "bad-version.out", aes_key, mac_key)
+
+
+# ---------------------------------------------------------------------------
+# H2 — secure atomic output staging
+# ---------------------------------------------------------------------------
+
+
+def test_h2_secret_output_mode_0600_under_umask_zero(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: mode 0600 should be explicit for secrets.
+
+    This test is expected to FAIL on the current decrypted-output call because
+    decrypt_file currently calls _atomic_write with the default 0644 mode.
+    """
+
+    destination = tmp_path / "secret.bin"
+
+    real_umask = os.umask(0)
+    try:
+        filetool._atomic_write(destination, b"secret", 0o600)
+    finally:
+        os.umask(real_umask)
+
+    assert destination.stat().st_mode & 0o777 == 0o600
+
+
+def test_h2_public_output_honors_umask(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: public outputs keep umask behavior."""
+
+    destination = tmp_path / "public.bin"
+
+    real_umask = os.umask(0)
+    try:
+        filetool._atomic_write(destination, b"public", 0o644)
+    finally:
+        os.umask(real_umask)
+
+    assert destination.stat().st_mode & 0o777 == 0o644
+
+
+def test_h2_preplanted_collision_is_not_followed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED PASS: O_EXCL should make collision handling retain old bytes."""
+
+    destination = tmp_path / "collision.bin"
+    destination.write_bytes(b"old destination")
+    base = destination.name
+    predicted = tmp_path / f".{base}.tmp-{'00' * 8}"
+
+    real_token_hex = filetool.secrets.token_hex
+
+    calls = 0
+
+    def fixed_token_hex(length: int) -> str:
+        nonlocal calls
+        assert length == 8
+        calls += 1
+        if calls == 1:
+            return "00" * 8
+        return f"{calls:016x}"
+
+    monkeypatch.setattr(filetool.secrets, "token_hex", fixed_token_hex)
+
+    predicted.write_bytes(b"attacker data")
+
+    filetool._atomic_write(destination, b"new data", 0o600)
+
+    assert destination.read_bytes() == b"new data"
+    assert predicted.read_bytes() == b"attacker data"
+
+
+def test_h2_destination_symlink_target_is_not_modified(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: os.replace should replace the symlink entry."""
+
+    target = tmp_path / "target.bin"
+    target.write_bytes(b"target remains")
+    symlink = tmp_path / "output.bin"
+    symlink.symlink_to(target)
+
+    filetool._atomic_write(symlink, b"replacement", 0o644)
+
+    assert symlink.is_file()
+    assert not symlink.is_symlink()
+    assert symlink.read_bytes() == b"replacement"
+    assert target.read_bytes() == b"target remains"
+
+
+def test_h2_destination_directory_creates_no_temp(
+    tmp_path: Path,
+) -> None:
+    """CHARACTERIZATION/EXPECTED PASS: replace of a directory should fail cleanly."""
+
+    destination = tmp_path / "output-dir"
+    destination.mkdir()
+
+    with pytest.raises(filetool.FileToolError):
+        filetool._atomic_write(destination, b"data", 0o644)
+
+    assert destination.is_dir()
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("failure", ["write", "fsync", "replace"])
+def test_h2_write_failure_preserves_destination_and_removes_temp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """EXPECTED FAIL for write/fsync/replace gaps if monkeypatched real attribute."""
+
+    destination = tmp_path / "existing.bin"
+    destination.write_bytes(b"previous")
+
+    if failure == "write":
+        real_fdopen = filetool.os.fdopen
+
+        class FailingHandle:
+            def __enter__(self) -> "FailingHandle":
+                return self
+
+            def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+                return None
+
+            def write(self, data: bytes) -> int:
+                raise OSError("injected write failure")
+
+            def flush(self) -> None:
+                return None
+
+            def fileno(self) -> int:
+                raise AssertionError("fileno should not be reached")
+
+        def failing_fdopen(*args: object, **kwargs: object) -> FailingHandle:
+            return FailingHandle()
+
+        monkeypatch.setattr(filetool.os, "fdopen", failing_fdopen)
+    elif failure == "fsync":
+        real_fsync = filetool.os.fsync
+
+        def failing_fsync(fd: int) -> None:
+            raise OSError("injected fsync failure")
+
+        monkeypatch.setattr(filetool.os, "fsync", failing_fsync)
+    else:
+        real_replace = filetool.os.replace
+
+        def failing_replace(source: str, target: str) -> None:
+            raise OSError("injected replace failure")
+
+        monkeypatch.setattr(filetool.os, "replace", failing_replace)
+
+    with pytest.raises(filetool.FileToolError):
+        filetool._atomic_write(destination, b"new data", 0o644)
+
+    assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_h2_file_and_directory_fsync_after_rename(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED FAIL: current code fsyncs file but not parent directory."""
+
+    destination = tmp_path / "fsync.bin"
+    real_fsync = filetool.os.fsync
+    calls: list[tuple[str, int]] = []
+
+    def recording_fsync(fd: int) -> None:
+        calls.append(("fsync", fd))
+        real_fsync(fd)
+
+    monkeypatch.setattr(filetool.os, "fsync", recording_fsync)
+
+    filetool._atomic_write(destination, b"durable", 0o644)
+
+    assert destination.read_bytes() == b"durable"
+    assert len(calls) >= 2
+
+
+def test_h2_decrypt_output_is_mode_0600_under_umask_zero(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+) -> None:
+    """EXPECTED FAIL: decrypt currently uses _atomic_write's 0644 default."""
+
+    aes_key, mac_key, _, _ = session_keys
+    source = tmp_path / "plain.bin"
+    source.write_bytes(b"mode zero")
+    container = tmp_path / "plain.enc"
+    output = tmp_path / "plain.out"
+    filetool.encrypt_file(source, container, aes_key, mac_key)
+
+    previous_umask = os.umask(0)
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+    finally:
+        os.umask(previous_umask)
+
+    assert output.read_bytes() == b"mode zero"
+    assert stat.S_IMODE(os.stat(output).st_mode) == 0o600
+
+
+def test_h2_decrypt_output_is_mode_0600_under_umask_077(
+    tmp_path: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+) -> None:
+    """EXPECTED PASS: the default 0644 is masked to 0600 by umask 077."""
+
+    aes_key, mac_key, _, _ = session_keys
+    source = tmp_path / "plain.bin"
+    source.write_bytes(b"mode restrictive")
+    container = tmp_path / "plain.enc"
+    output = tmp_path / "plain.out"
+    filetool.encrypt_file(source, container, aes_key, mac_key)
+
+    previous_umask = os.umask(0o077)
+    try:
+        filetool.decrypt_file(container, output, aes_key, mac_key)
+    finally:
+        os.umask(previous_umask)
+
+    assert output.read_bytes() == b"mode restrictive"
+    assert stat.S_IMODE(os.stat(output).st_mode) == 0o600
+
+
+def test_h2_cli_decrypt_output_is_mode_0600_under_umask_zero(
+    tmp_path: Path,
+    key_dir: Path,
+    session_keys: tuple[bytes, bytes, object, object],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """EXPECTED FAIL: CLI decrypt delegates to decrypt_file's default mode."""
+
+    aes_key, mac_key, _, _ = session_keys
+    source = tmp_path / "plain.bin"
+    source.write_bytes(b"cli mode zero")
+    container = tmp_path / "plain.enc"
+    output = tmp_path / "plain.out"
+    filetool.encrypt_file(source, container, aes_key, mac_key)
+
+    previous_umask = os.umask(0)
+    try:
+        result = filetool.main(
+            ["decrypt", str(container), "--keys", str(key_dir), "-o", str(output)]
+        )
+    finally:
+        os.umask(previous_umask)
+    capsys.readouterr()
+
+    assert result == 0
+    assert output.read_bytes() == b"cli mode zero"
+    assert stat.S_IMODE(os.stat(output).st_mode) == 0o600
+
+
+def test_h2_directory_fsync_failure_does_not_fail_or_corrupt_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED FAIL: directory fsync OSError currently becomes FileToolError."""
+
+    destination = tmp_path / "fsync-dir-error.bin"
+    real_fsync = filetool.os.fsync
+
+    def fail_directory_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("injected directory fsync failure")
+        real_fsync(fd)
+
+    monkeypatch.setattr(filetool.os, "fsync", fail_directory_fsync)
+
+    filetool._atomic_write(destination, b"new bytes", 0o644)
+
+    assert destination.read_bytes() == b"new bytes"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_h2_directory_open_failure_does_not_fail_or_corrupt_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EXPECTED FAIL: directory open OSError currently becomes FileToolError."""
+
+    destination = tmp_path / "directory-open-error.bin"
+    real_open = filetool.os.open
+    parent = os.fspath(tmp_path)
+
+    def fail_directory_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        if os.fspath(path) == parent:
+            raise OSError("injected directory open failure")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(filetool.os, "open", fail_directory_open)
+
+    filetool._atomic_write(destination, b"new bytes", 0o644)
+
+    assert destination.read_bytes() == b"new bytes"
+    assert list(tmp_path.iterdir()) == [destination]
 
 
 # ---------------------------------------------------------------------------
