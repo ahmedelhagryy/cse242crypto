@@ -1,11 +1,12 @@
 # cse242crypto — Final Project Report
 
-**Course:** CSE242 Cryptography — Fall 2026
-**Project:** A from-scratch cryptography library and file-protection tool in Python
-**Repository:** <https://github.com/ahmedelhagryy/cse242crypto>
-**Submitted tree:** commit `c7dbb4e` (tag `v1.0`), plus the documentation commits
-that follow it on the submission branch
-**Date:** 11 December 2026
+| Field | Value |
+|---|---|
+| Course | CSE242 Cryptography — Fall 2026 |
+| Project | A from-scratch cryptography library and file-protection tool in Python |
+| Repository | <https://github.com/ahmedelhagryy/cse242crypto> |
+| Submitted tree | commit `c7dbb4e` (tag `v1.0`), plus the documentation commits that follow it on the submission branch |
+| Date | 11 December 2026 |
 
 ## Team
 
@@ -35,8 +36,8 @@ reference libraries per module (V2), round trips over lengths 0–1000 bytes
 covers 31 official vectors from eight standards documents. On top of the
 primitives, a command-line file tool encrypts with AES-CBC, authenticates with
 an encrypt-then-MAC container, hashes and signs files, and verifies before it
-decrypts. Measured pure-Python throughput is about 0.36 MiB/s for SHA-256 and
-about 0.08 MiB/s for AES-CBC encryption, which is expected for interpreted code
+decrypts. Measured pure-Python throughput is about 0.38 MiB/s for SHA-256 and
+about 0.086 MiB/s for AES-CBC encryption, which is expected for interpreted code
 and is reported honestly rather than optimised away.
 
 ## 1. Introduction
@@ -396,8 +397,8 @@ work, not a product.
 
 ## 9. Limitations
 
-1. **Performance.** Pure-Python AES runs at about 0.08 MiB/s encrypting and
-   0.03 MiB/s decrypting; SHA-256 and HMAC at about 0.36 MiB/s.
+1. **Performance.** Pure-Python AES runs at about 0.09 MiB/s encrypting and
+   0.04 MiB/s decrypting; SHA-256 and HMAC at about 0.38 MiB/s.
 2. **Memory.** CBC loads the whole file, with peak memory around three times the
    file size. Hashing, HMAC, signing and tag verification stream in 64 KiB
    chunks.
