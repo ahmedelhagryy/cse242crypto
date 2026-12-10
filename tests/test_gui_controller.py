@@ -306,7 +306,11 @@ def test_second_encrypt_without_force_fails_and_with_force_succeeds(
         controller.build_encrypt(str(source), keys_dir=str(keys), output=str(output))
     )
     assert second.exit_code == 1
-    assert "exists" in second.stderr
+    # G2: the first version of this assertion looked for "exists", which is not
+    # the wording the library uses.  The library is right and is not modified;
+    # this new test was corrected to match its actual, clearer message.
+    assert "refusing to overwrite" in second.stderr
+    assert second.stderr.startswith("error: ")
     forced = controller.run(
         controller.build_encrypt(
             str(source), keys_dir=str(keys), output=str(output), force=True
