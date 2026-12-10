@@ -15,7 +15,10 @@ The P7 documentation, benchmark suite and final report are complete.
   tables, CI runs and known risks.
 - [Final report](docs/REPORT.md) — design, implementation, testing,
   benchmarks and security discussion.
-- Oral-exam walkthroughs: [RSA](docs/EXPLAIN_rsa.md),
+- Oral-exam walkthroughs: [number theory](docs/EXPLAIN_numtheory.md),
+  [GF(2^8)](docs/EXPLAIN_gf256.md), [AES](docs/EXPLAIN_aes.md),
+  [modes](docs/EXPLAIN_modes.md), [SHA-256](docs/EXPLAIN_sha256.md),
+  [HMAC](docs/EXPLAIN_mac.md), [RSA](docs/EXPLAIN_rsa.md),
   [file tool](docs/EXPLAIN_filetool.md).
 - [Design decisions](docs/DECISIONS.md) and
   [AI usage log](docs/AI_USAGE.md).
@@ -173,6 +176,7 @@ keys silently.
 cse242crypto/   library package (modules added phase by phase)
 tests/          pytest tests, official vectors and the rule checker
 bench/          reproducible benchmarks (bench.py)
+scripts/        test-results generator (gen_test_results.py)
 docs/           decisions, AI usage log, test results, report, explainers
 ```
 
