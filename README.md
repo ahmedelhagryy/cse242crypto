@@ -51,6 +51,16 @@ fails on forbidden imports, the built-in `pow`/`__pow__`, `math.gcd`,
 a literal 256-entry table (flat, nested, concatenated or otherwise disguised)
 in any module.
 
+## Regenerate the test results
+
+```bash
+python scripts/gen_test_results.py
+```
+
+This runs the full suite, parses the JUnit XML and rewrites
+`docs/TEST_RESULTS.md` from the real run. CI status is not generated locally:
+use the GitHub Actions run for the commit under test.
+
 ## Run the benchmarks
 
 ```bash
