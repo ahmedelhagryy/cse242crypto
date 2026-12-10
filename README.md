@@ -9,12 +9,27 @@ theory (C1), AES-128 with GF(2^8) (C2), CBC/CTR with PKCS#7 (C3), SHA-256 with
 HMAC-SHA256 (C4), RSA with PKCS#1 v1.5 signatures (C5), and the file tool (C6).
 The P7 documentation, benchmark suite and final report are complete.
 
+## Team
+
+| Name | ID | Modules written / can explain |
+|---|---|---|
+| Ahmed Ali Saleh Elhagry | 23102246 | TO BE FILLED BY THE TEAM |
+| Mohamed Alaa Fathy | 23100830 | TO BE FILLED BY THE TEAM |
+| Ahmed Abdelsalam Soliman | 23100757 | TO BE FILLED BY THE TEAM |
+| Youssef Barakat Moustafa | 23101613 | TO BE FILLED BY THE TEAM |
+| Mahmoud Hossam Fath | 23101597 | TO BE FILLED BY THE TEAM |
+
+The repository has one git author, so version-control history is not evidence
+of individual contribution. The team must fill the last column truthfully
+before submission.
+
 **Documentation**
 
-- [Test results](docs/TEST_RESULTS.md) — final counts, vectors, mutation
-  tables, CI runs and known risks.
+- [Test results](docs/TEST_RESULTS.md) — every test with its outcome, the
+  official vectors and their sources, and the CI placeholder.
 - [Final report](docs/REPORT.md) — design, implementation, testing,
-  benchmarks and security discussion.
+  benchmarks and security discussion. The submitted PDF is exported from the
+  same source and stored next to it as `docs/REPORT.pdf`.
 - Oral-exam walkthroughs: [number theory](docs/EXPLAIN_numtheory.md),
   [GF(2^8)](docs/EXPLAIN_gf256.md), [AES](docs/EXPLAIN_aes.md),
   [modes](docs/EXPLAIN_modes.md), [SHA-256](docs/EXPLAIN_sha256.md),
