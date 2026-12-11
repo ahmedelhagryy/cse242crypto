@@ -592,3 +592,54 @@ still honor the umask; why a directory fsync belongs after the rename and
 outside the write error handler; why a failed directory fsync affects only
 post-crash durability; why `fchmod` was redundant; and why `O_EXCL` with a
 random temp name matters.
+
+## Optional desktop GUI (branch `gui`, 2026-12-11)
+
+**Tool used:** AI coding assistant (DeepSeek V4.1 Flash via OpenCode).
+
+**What the AI was used for**
+
+- Checking the environment before writing code: `tkinter 8.6.18` imports and
+  creates a root on the session display, `xvfb-run` is installed, and
+  PyInstaller is **not** installed in `.venv` (a system `/usr/bin/pyinstaller`
+  tied to the system Python exists but must not be used).
+- Writing `tests/test_gui_controller.py` first, then `gui/controller.py`.
+- Writing `tests/test_gui_ui.py` first, then `gui/app.py` and `gui/__main__.py`.
+- `scripts/build_gui.sh`, `docs/GUI.md`, the README section and this entry.
+
+**What the AI did not do**
+
+- It did not edit anything under `cse242crypto/` or the existing tests. The GUI
+  only calls `cse242crypto.filetool` through `cse242crypto.__main__.main`.
+- It did not install PyInstaller, and it did not run a real PyInstaller build;
+  only the "PyInstaller is missing" branch of the script was executed. This is
+  stated in `docs/GUI.md` and in the final report rather than glossed over.
+- It did not commit, push, tag or merge; commits are made by the team, one per
+  step, with explicit paths.
+
+**Process problems recorded honestly**
+
+1. One G1 assertion guessed a library message it had not checked
+   (`"exists" in stderr`); the real message is `refusing to overwrite`. The
+   library was not changed — the new test was corrected, and the correction is
+   in its own commit message.
+2. Two G3 tests invoked a button twice while the first job was still running.
+   Buttons are disabled while busy, so the second click is a no-op by design;
+   the tests were fixed to finish the job first, not the UI.
+3. The first version of the AST guard for `gui/app.py` rejected
+   `from tkinter import filedialog, ttk`. The allow-list now names the
+   standard-library modules explicitly.
+4. The very first full-file UI run showed one 60 s timeout in the test that
+   waits on the real worker thread. It did not recur in six later runs; it is
+   recorded here rather than deleted from the log.
+5. Tearing down a Tk root before its `StringVar`s made their destructors run
+   against a dead interpreter and pytest printed an unraisable-exception
+   warning. The fixture now destroys the apps and collects first.
+
+**Team follow-up**
+
+Every member should be able to explain: why the GUI cannot display a secret
+(it only forwards argv and prints command output), why the worker thread only
+touches a `queue.Queue`, why the `--force` checkbox exists, why the UI tests
+re-run under `xvfb-run` instead of failing, and why a PyInstaller binary only
+runs on the OS it was built on.
