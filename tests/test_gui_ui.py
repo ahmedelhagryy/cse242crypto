@@ -21,10 +21,29 @@ import os
 import shutil
 import subprocess
 import sys
-import tkinter
 from pathlib import Path
 
 import pytest
+
+# Collection must not fail on a runner without python3-tk: if tkinter is not
+# installed, skip this whole file with an explicit reason instead of raising
+# ImportError while pytest is still collecting.  pytest 9.1+ only treats
+# ModuleNotFoundError as "missing" inside importorskip, so a partially
+# installed tkinter (ImportError from the C extension) is caught explicitly.
+try:
+    tkinter = pytest.importorskip(
+        "tkinter",
+        reason=(
+            "tkinter is missing (install the system package python3-tk); "
+            "skipping the GUI tests"
+        ),
+    )
+except ImportError:
+    pytest.skip(
+        "tkinter is missing or cannot be loaded (install the system package "
+        "python3-tk); skipping the GUI tests",
+        allow_module_level=True,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
