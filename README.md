@@ -196,14 +196,30 @@ keys silently.
   usage error, `130` Ctrl+C. User errors are printed as `error: ...` without a
   traceback.
 
+## Desktop GUI (optional)
+
+A tkinter front end for the same commands, with file pickers, a busy indicator
+and a CLI tab:
+
+```bash
+python -m gui
+```
+
+It calls the existing file tool and implements no cryptography of its own; it
+never displays key bytes and never overwrites without the `--force` checkbox.
+See [docs/GUI.md](docs/GUI.md) for the tab-by-tab mapping, the threading rules,
+headless test instructions and the optional PyInstaller build
+(`scripts/build_gui.sh`).
+
 ## Repository layout
 
 ```text
 cse242crypto/   library package (modules added phase by phase)
 tests/          pytest tests, official vectors and the rule checker
 bench/          reproducible benchmarks (bench.py)
-scripts/        test-results generator (gen_test_results.py)
-docs/           decisions, AI usage log, test results, report, explainers
+scripts/        test-results generator (gen_test_results.py) and GUI build script
+gui/            optional tkinter front end (gui/controller.py, gui/app.py)
+docs/           decisions, AI usage log, test results, report, GUI and explainers
 ```
 
 ## Standards and references
