@@ -77,7 +77,9 @@ the exit code, so the GUI teaches the CLI instead of hiding it.
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_gui_controller.py tests/test_gui_ui.py
+.venv/bin/python -m pytest -q tests/test_gui_controller.py
+.venv/bin/python -m pytest -q tests/test_gui_ui.py
+.venv/bin/python -m pytest -q tests/test_gui_smoke.py
 ```
 
 - `tests/test_gui_controller.py` covers the non-UI logic (argv building, command
@@ -89,6 +91,12 @@ the exit code, so the GUI teaches the CLI instead of hiding it.
   than failing. Verified in this environment: 24 passed with a display, one
   passing wrapper under `xvfb-run`, and a clean skip when `xvfb-run` is hidden
   from `PATH`.
+- `tests/test_gui_smoke.py` drives the real window through the real controller:
+  keygen, encrypt/decrypt, hash, HMAC, sign/verify, `all`, the CLI tab, the busy
+  indicator and event-loop liveness. It follows the same display policy.
+
+A tick-box checklist for the manual pass on a desktop, with the measured
+results of the automated part, is in [GUI_CHECKLIST.md](GUI_CHECKLIST.md).
 
 ## Packaging (optional)
 
