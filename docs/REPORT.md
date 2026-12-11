@@ -10,8 +10,8 @@
 
 ## Team
 
-| Name | ID | Modules written / can explain |
-|---|---|---|
+| Name | ID | 
+|---|---|
 | Ahmed Ali Saleh Elhagry | 23102246 |  
 | Mohamed Alaa Fathy | 23100830 |  
 | Ahmed Abdelsalam Soliman | 23100757 | 
